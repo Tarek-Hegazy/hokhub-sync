@@ -1965,6 +1965,18 @@ class Sync:
         if wanted_hashes:
             self.translator.prefetch(wanted_hashes)
 
+        if not self.apply:
+            # وضع الفحص مايترجمش: الترجمة كتابة، والفحص بيقيس بس. من غير كده
+            # الفحص بيكلّم المزوّد على كل نص ناقص (مئات النداءات) ويقعد نص ساعة.
+            return {
+                "ready": self.translator.ready(),
+                "translated": 0,
+                "needsTranslation": len(wanted_hashes),
+                "dryRun": True,
+                "samples": [],
+                "failures": [],
+            }
+
         translated: List[Dict[str, str]] = []
         needs = 0
         for row in rows:
