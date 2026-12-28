@@ -206,6 +206,8 @@ jobs:
       # قايمة التير لكل مسار: بتتكتب في جدول tier_lists عشان التطبيق يقراها
       # من غير ما نعمل ديبلوي لكل تحديث. فشلها مابيفشّلش باقي السحب.
       - name: Sync per-lane tier list
+        # بيكتب جدول tier_lists — كتابة، فالفحص بيتخطاه.
+        if: github.event.inputs.mode != 'check'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
