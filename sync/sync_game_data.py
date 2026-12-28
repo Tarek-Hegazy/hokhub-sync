@@ -2242,7 +2242,7 @@ class Sync:
         extras = [row for row in rows if norm_name(row["name_en"]) not in known]
         if not extras:
             return []
-        catalog = fetch_official_item_catalog()
+        catalog = fetch_official_item_catalog() if self.apply else []
         out: List[Dict[str, Any]] = []
         unresolved: List[Dict[str, Any]] = []
         for row in extras:
@@ -3294,7 +3294,10 @@ def _run_sync() -> int:
         sync.progress(source_labels.get(name, name))
         print(f"\n=== {name} ===")
         try:
-            official = set(watcher())
+            # الكتالوج الرسمي (pvp.qq) بيتقرا للكشف بس: أي id لسه مش في المصدر
+            # العالمي. مش محتاجينه في وضع الفحص، وسحبه من بيئة GitHub بطيء
+            # جدًا (بيتحول لـtimeout)، فبنتخطاه في الفحص.
+            official = set(watcher()) if apply else set()
         except Exception as exc:  # noqa: BLE001 - القائمة الرسمية للكشف بس
             official = set()
             print(f"⚠️ تعذر قراءة الكتالوج الرسمي: {exc}")
