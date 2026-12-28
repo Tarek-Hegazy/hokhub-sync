@@ -174,21 +174,25 @@ jobs:
         run: |
           MODE="${{ github.event.inputs.mode }}"
           if [ -z "$MODE" ]; then MODE=auto; fi
+          # البيلدات والكومبوز أسبوعية (الاثنين) أو في السحب اليدوي الإجباري:
+          # هي الأتقل (114+57 صفحة). باقي الأيام: معدات + أركانا + تعويذات.
+          BUILDS_FLAG="--skip-builds"
+          if [ "$(date -u +%u)" = "1" ] || [ "$MODE" = "apply" ]; then BUILDS_FLAG=""; fi
           if [ "$MODE" = "translate" ]; then
             python sync/sync_game_data.py --translate-only
           elif [ "$MODE" = "check" ]; then
-            python sync/sync_game_data.py --check --skip-matchups
+            python sync/sync_game_data.py --check --skip-matchups $BUILDS_FLAG
           elif [ "$MODE" = "auto" ]; then
             # فحص بدون أي كتابة، وبعدها السحب بس لو فيه فرق فعلي.
-            python sync/sync_game_data.py --check --skip-matchups || exit 1
+            python sync/sync_game_data.py --check --skip-matchups $BUILDS_FLAG || exit 1
             if [ "$(python sync/check_has_changes.py game_data --max-age-minutes 30)" = "true" ]; then
               echo "✅ فيه تغييرات — بنكمل سحب"
-              python sync/sync_game_data.py --skip-matchups
+              python sync/sync_game_data.py --skip-matchups $BUILDS_FLAG
             else
               echo "✅ مفيش تغييرات — مفيش سحب"
             fi
           else
-            python sync/sync_game_data.py --skip-matchups
+            python sync/sync_game_data.py --skip-matchups $BUILDS_FLAG
           fi
 
       # فحص التطابق بعد السحب: أي صف مش مطابق للمصدر بيفشّل التشغيل، عشان
