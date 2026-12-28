@@ -50,7 +50,23 @@
 ومش موجود في المصدر بيفضل زي ما هو، وبيتسجل في تقرير التشغيل:
 
 - `details.stale.<الفئة>.candidateNames` — اسم + id + سبب لكل صف.
-- `details.pruneCandidates` — نفس القايمة في مكان واحد للعرض.
+- `details.pruneCandidates` — نفس القايمة في مكان واحد، بشكل موحّد للشاشة:
+
+```json
+{
+  "id": "axe_of_torment",
+  "type": "equipment | arcana | spell",
+  "name": "Axe of Torment",
+  "nameAr": "فأس العذاب",
+  "reason": "missing_from_source | duplicate",
+  "lastSeen": "2026-12-24T22:43:52+00:00",
+  "duplicateOf": "axe_of_torment_copy"
+}
+```
+
+`lastSeen` = آخر مرة اتشاف فيها في المصدر (`source_synced_at`). `duplicateOf` بيظهر
+مع `reason = duplicate` بس. الصفوف اللي مالهاش `source_id` (أركانا الشعارات
+والمعدات الموسمية) مابتظهرش في القايمة أصلًا لأنها مش مربوطة بمصدر.
 
 وضع apply بيعمل حاجتين بس: يحدّث الحقول اللي اتغيرت، ويضيف الصفوف الجديدة.
 

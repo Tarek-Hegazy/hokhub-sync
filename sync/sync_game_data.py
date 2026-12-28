@@ -2205,7 +2205,7 @@ class Sync:
         table: str,
         kind: str,
         stale: List[str],
-        names: Optional[Dict[str, str]] = None,
+        rows: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """صف غاب عن المصدر: بيفضل زي ما هو — مفيش إخفاء ولا حذف.
 
@@ -2222,11 +2222,22 @@ class Sync:
                 f"  ⚠️ {len(stale)} صف في القاعدة ومش في المصدر — سايبهم زي ما هم: "
                 + ", ".join(stale[:8])
             )
-        names = names or {}
-        candidates = [
-            {"id": row_id, "name": names.get(row_id) or row_id, "why": "غايب عن المصدر"}
-            for row_id in stale
-        ]
+        by_id = {r["id"]: r for r in (rows or [])}
+        candidates: List[Dict[str, Any]] = []
+        for row_id in stale:
+            row = by_id.get(row_id) or {}
+            name = row.get("name")
+            if not isinstance(name, dict):
+                name = {}
+            candidates.append(
+                {
+                    "id": row_id,
+                    "name": (name.get("en") or "").strip() or row_id,
+                    "nameAr": (name.get("ar") or "").strip() or None,
+                    "lastSeen": row.get("source_synced_at"),
+                    "why": "غايب عن المصدر",
+                }
+            )
         return {
             "candidates": stale,
             "candidateNames": candidates,
@@ -2293,9 +2304,12 @@ class Sync:
         def prepared(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if not row.get("is_visible"):
                 return None
+            label = row.get("name") if isinstance(row.get("name"), dict) else {}
             return {
                 "id": row["id"],
-                "name": norm_name(((row.get("name") or {}) or {}).get("en") or ""),
+                "name": norm_name((label or {}).get("en") or ""),
+                "nameEn": ((label or {}).get("en") or "").strip(),
+                "nameAr": ((label or {}).get("ar") or "").strip() or None,
                 "icon": icon_key(row.get(icon_col)),
                 "stats": stat_signature(row.get(stats_col)),
                 "created": str(row.get("created_at") or "9999"),
@@ -2325,6 +2339,8 @@ class Sync:
                     {
                         "kept": keep["id"],
                         "hidden": dup["id"],
+                        "name": dup.get("nameEn") or dup["id"],
+                        "nameAr": dup.get("nameAr"),
                         "why": "same name" if key[0] == "name" else "same icon + same stats",
                         "icon": dup["icon"],
                         "stats": dup["stats"],
@@ -2415,7 +2431,7 @@ class Sync:
         source_rows = source_rows + supplements
         db_rows = self.read_table(
             "equipment",
-            "id,name,cost,category,image_url,attributes,passives,item_level,is_visible,source_id,source_hash,source_description,season_key",
+            "id,name,cost,category,image_url,attributes,passives,item_level,is_visible,source_id,source_hash,source_description,season_key,source_synced_at",
         )
         # المعدات الموسمية (زي «النصل الزئبقي» في موسم 17) صفوف بيديرها التطبيق:
         # مفتاح موسم + تاريخ انتهاء، ومش موجودة في أي مصدر. بنشيلها من القايمة
@@ -2669,7 +2685,7 @@ class Sync:
             "equipment",
             "items",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
-            self.names_by_id(db_rows),
+            db_rows,
         )
         # وصف المعدة العربي: بيتكتب هنا وقت المزامنة، مش بإيد في seed.
         descriptions = self.fill_short_descriptions()
@@ -2702,7 +2718,7 @@ class Sync:
     def sync_arcana(self, official_ids: Optional[set] = None) -> Dict[str, Any]:
         source_rows = fetch_arcana()
         db_rows = self.read_table(
-            "talents", "id,name,icon_url,arcana_color,arcana_type,max_level,quantity,benefits,is_visible,source_id,source_hash,emblem_id"
+            "talents", "id,name,icon_url,arcana_color,arcana_type,max_level,quantity,benefits,is_visible,source_id,source_hash,emblem_id,source_synced_at"
         )
         by_source_id = {r["source_id"]: r for r in db_rows if r.get("source_id")}
         by_name = {norm_name((r.get("name") or {}).get("en")): r for r in db_rows if r.get("name")}
@@ -2840,7 +2856,7 @@ class Sync:
             "talents",
             "arcana",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
-            self.names_by_id(db_rows),
+            db_rows,
         )
         return {
             "sourceCount": len(source_rows),
@@ -2883,7 +2899,7 @@ class Sync:
     def sync_spells(self, official_ids: Optional[set] = None) -> Dict[str, Any]:
         source_rows = fetch_spells()
         db_rows = self.read_table(
-            "spells", "id,name,image_url,cooldown,description,is_visible,source_id,source_hash"
+            "spells", "id,name,image_url,cooldown,description,is_visible,source_id,source_hash,source_synced_at"
         )
         by_source_id = {r["source_id"]: r for r in db_rows if r.get("source_id")}
         by_name = {norm_name((r.get("name") or {}).get("en")): r for r in db_rows if r.get("name")}
@@ -3017,7 +3033,7 @@ class Sync:
             "spells",
             "spells",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
-            self.names_by_id(db_rows),
+            db_rows,
         )
         return {
             "sourceCount": len(source_rows),
@@ -3294,7 +3310,11 @@ def _run_sync() -> int:
 
     approved: List[str] = []
     if args.prune_ids:
-        approved += [part.strip() for part in args.prune_ids.split(",") if part.strip()]
+        raw_ids = args.prune_ids.strip()
+        if raw_ids.startswith("["):
+            approved += [str(x).strip() for x in json.loads(raw_ids) if str(x).strip()]
+        else:
+            approved += [part.strip() for part in raw_ids.split(",") if part.strip()]
     if args.prune_file:
         with open(args.prune_file, encoding="utf-8") as handle:
             raw = handle.read().strip()
@@ -3687,17 +3707,39 @@ def _run_sync() -> int:
         status = 1
     # مرشحين المسح: كل صف عندنا ومش في المصدر، بالاسم والسبب. بيتعرض على صاحب
     # البيانات، ومابيتحذفش غير في وضع prune بأمر صريح.
+    # شكل موحّد للشاشة: id / type / name / nameAr / reason / lastSeen
+    kind_types = {"items": "equipment", "arcana": "arcana", "spells": "spell"}
     candidates: List[Dict[str, Any]] = []
     for kind, entry in (details.get("stale") or {}).items():
         for row in (entry or {}).get("candidateNames") or []:
             candidates.append(
-                {"kind": kind, "id": row["id"], "name": row["name"], "why": row["why"]}
+                {
+                    "id": row["id"],
+                    "type": kind_types.get(kind, kind),
+                    "name": row.get("name") or row["id"],
+                    "nameAr": row.get("nameAr"),
+                    "reason": "missing_from_source",
+                    "lastSeen": row.get("lastSeen"),
+                }
+            )
+    for kind, entry in (details.get("duplicates") or {}).items():
+        for row in (entry or {}).get("found") or []:
+            candidates.append(
+                {
+                    "id": row["hidden"],
+                    "type": kind_types.get(kind, kind),
+                    "name": row.get("name") or row["hidden"],
+                    "nameAr": row.get("nameAr"),
+                    "reason": "duplicate",
+                    "lastSeen": None,
+                    "duplicateOf": row.get("kept"),
+                }
             )
     details["pruneCandidates"] = candidates
     if candidates:
         print(f"\n=== مرشحين للمسح (محتاجين موافقة قبل أي حذف) === {len(candidates)}")
         for row in candidates[:20]:
-            print(f"  • {row['kind']}: {row['name']} ({row['id']}) — {row['why']}")
+            print(f"  • {row['type']}: {row['name']} ({row['id']}) — {row['reason']}")
     # التكرار جوه نفس الفئة: الصف المكرر بيتخفي (is_visible=false) ومابيتحذفش،
     # وبيتسجل هنا بالاسم عشان يبان في التقرير مش يتخفي مع الإخفاء.
     hidden_dups: List[Dict[str, Any]] = []
