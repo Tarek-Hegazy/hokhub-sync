@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -267,6 +268,38 @@ def _pick_rate(stats: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def hero_fingerprint(entry: Dict[str, Any], season_id: str) -> str:
+    """بصمة ملخص البطل من فهرس Camp.
+
+    البصمة دي بتتغير لما الملخص نفسه يتغير (اسم، دور، مسار، أيقونة، موسم).
+    أرقام الرانك مش داخلة فيها بقصد: بتتحدث من `get_hero_rankings` كل تشغيل
+    من غير ما تحتاج صفحة تفاصيل البطل.
+    """
+    payload = {"hero": entry, "season": season_id}
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def load_hero_state(supabase: Client) -> Dict[str, str]:
+    """بصمات آخر سحب لكل بطل من جدول `hero_sync_state`."""
+    try:
+        rows = supabase.table("hero_sync_state").select("hero_id,fingerprint").execute().data or []
+    except Exception as exc:  # noqa: BLE001 - الجدول لسه مش موجود
+        print(f"⚠️ تعذر قراءة بصمات الأبطال ({exc}) — هنعيد سحب تفاصيل كل الأبطال")
+        return {}
+    return {str(r["hero_id"]): str(r.get("fingerprint") or "") for r in rows if r.get("hero_id")}
+
+
+def save_hero_state(supabase: Client, rows: List[Dict[str, Any]]) -> None:
+    if not rows:
+        return
+    try:
+        supabase.table("hero_sync_state").upsert(rows, on_conflict="hero_id").execute()
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠️ تعذر تخزين بصمات الأبطال: {exc}")
+
+
 def build_stats_map(rankings_data: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """بناء خريطة إحصائيات الرانك لكل بطل حسب heroId."""
     stats_by_hero: Dict[str, Dict[str, Any]] = {}
@@ -474,7 +507,7 @@ def log_sync_run(
     print("SYNC_SUMMARY " + json.dumps(details, ensure_ascii=False))
 
 
-async def sync_all(concurrency: int = 2) -> None:
+async def sync_all(concurrency: int = 2, full: bool = False) -> None:
     supabase = get_supabase_client()
     await cache_manager.initialize()
 
@@ -485,7 +518,7 @@ async def sync_all(concurrency: int = 2) -> None:
     report_progress(supabase, run_id, "قراءة الأبطال الحاليين")
     try:
         before_rows = (
-            supabase.table("heroes").select("id,name,tier,hero_title,pick_rate").execute().data or []
+            supabase.table("heroes").select("id,name,tier,hero_title,pick_rate,stats").execute().data or []
         )
         before_ids = {str(r.get("id")) for r in before_rows}
         before_meta = {str(r.get("id")): r for r in before_rows}
@@ -571,9 +604,40 @@ async def sync_all(concurrency: int = 2) -> None:
         supabase.table("hok_feed").upsert(feed_rows, on_conflict="id").execute()
         print(f"✅ تم تحديث جدول hok_feed ({len(feed_rows)} سجلات).")
 
-        # 2. سحب تفاصيل كل بطل وتجهيز صفوف heroes
+        # 2. تفاصيل الأبطال — اللي اتغير بس
+        # الفكرة: الفهرس (get_all_heroes) هو اللي بيقول مين اتغير. البطل اللي
+        # بصمة ملخصه زي آخر سحب مش محتاج صفحة تفاصيل، وأرقامه (رانك/نسبة
+        # اختيار) بتتحدّث من الفهرس نفسه. يوم من غير تغييرات = طلبات الفهرس بس.
+        state = load_hero_state(supabase)
+        fingerprints: Dict[str, str] = {}
+        heroes_to_process: List[Dict[str, Any]] = []
+        heroes_skipped: List[Dict[str, Any]] = []
+        for h in heroes:
+            hid = str(h.get("heroId") or h.get("id") or "")
+            if not hid:
+                continue
+            fp = hero_fingerprint(h, season_id)
+            fingerprints[hid] = fp
+            if not full and state.get(hid) == fp and hid in before_meta:
+                heroes_skipped.append(h)
+            else:
+                heroes_to_process.append(h)
+        print(
+            f"🔎 بصمات الأبطال: {len(heroes_skipped)} زي ما هم (بدون صفحة تفاصيل) · "
+            f"{len(heroes_to_process)} محتاجين تحديث" + (" · تحديث كامل" if full else "")
+        )
+        report_progress(
+            supabase,
+            run_id,
+            "تفاصيل الأبطال",
+            done=0,
+            total=len(heroes_to_process),
+            skipped=len(heroes_skipped),
+        )
+
         semaphore = asyncio.Semaphore(concurrency)
         hero_rows: List[Dict[str, Any]] = []
+        detail_failures: List[str] = []
 
         async def process_hero(hero_obj: Dict[str, Any]) -> None:
             hero_id = hero_obj.get("heroId") or hero_obj.get("id")
@@ -584,6 +648,12 @@ async def sync_all(concurrency: int = 2) -> None:
             async with semaphore:
                 details = await fetch_hero_details_safe(api, hero_id)
                 await asyncio.sleep(0.1)
+
+            if not details:
+                # صفحة التفاصيل فشلت: مانكتبش صف فاضي مكان بيانات موجودة.
+                # الفشل بيتسجل ويفشّل التشغيل في الآخر (بلوك أو rate limit).
+                detail_failures.append(hero_id_str)
+                return
 
             base_info = details.get("baseInfo") or {}
             detail_hero_info = base_info.get("heroInfo") or {}
@@ -729,19 +799,67 @@ async def sync_all(concurrency: int = 2) -> None:
             }
             hero_rows.append(row)
             done["n"] += 1
-            if done["n"] % 10 == 0 or done["n"] == len(heroes):
+            if done["n"] % 10 == 0 or done["n"] == len(heroes_to_process):
                 report_progress(
-                    supabase, run_id, "تفاصيل الأبطال", done=done["n"], total=len(heroes)
+                    supabase,
+                    run_id,
+                    "تفاصيل الأبطال",
+                    done=done["n"],
+                    total=len(heroes_to_process),
+                    skipped=len(heroes_skipped),
                 )
 
-        await asyncio.gather(*(process_hero(h) for h in heroes))
+        await asyncio.gather(*(process_hero(h) for h in heroes_to_process))
 
-        report_progress(supabase, run_id, "رفع الأبطال", done=len(hero_rows), total=len(heroes))
+        report_progress(
+            supabase, run_id, "رفع الأبطال", done=len(hero_rows), total=len(heroes_to_process)
+        )
         batch_size = 20
         for i in range(0, len(hero_rows), batch_size):
             chunk = hero_rows[i : i + batch_size]
             supabase.table("heroes").upsert(chunk, on_conflict="id").execute()
             print(f"⬆️ تم رفع الدفعة {i // batch_size + 1} ({len(chunk)} أبطال)...")
+
+        # بصمات اللي اتسحبوا فعلاً — عشان التشغيل الجاي يتخطاهم لو ملخصهم ما اتغيرش.
+        save_hero_state(
+            supabase,
+            [
+                {
+                    "hero_id": str(r["id"]),
+                    "fingerprint": fingerprints.get(str(r["id"]), ""),
+                    "synced_at": now_iso,
+                }
+                for r in hero_rows
+                if fingerprints.get(str(r["id"]))
+            ],
+        )
+
+        # الأبطال اللي اتخطوا: أرقام الرانك ونسبة الاختيار بتتغير كل يوم، فبنحدّثها
+        # من الفهرس من غير صفحة تفاصيل، وبنحافظ على اللي جاي من الصفحة (metaBaseData).
+        stats_patched = 0
+        for h in heroes_skipped:
+            hid = str(h.get("heroId") or h.get("id") or "")
+            existing = before_meta.get(hid) or {}
+            current_stats = existing.get("stats") if isinstance(existing.get("stats"), dict) else {}
+            fresh = stats_map.get(hid) or {}
+            if not fresh:
+                continue
+            merged = {**current_stats, **fresh}
+            if current_stats.get("metaBaseData") and "metaBaseData" not in fresh:
+                merged["metaBaseData"] = current_stats["metaBaseData"]
+            patch: Dict[str, Any] = {}
+            if merged != current_stats:
+                patch["stats"] = merged
+            pick = _pick_rate(fresh)
+            if pick is not None and existing.get("pick_rate") != pick:
+                patch["pick_rate"] = pick
+            if patch:
+                try:
+                    supabase.table("heroes").update(patch).eq("id", hid).execute()
+                    stats_patched += 1
+                except Exception as exc:  # noqa: BLE001
+                    print(f"⚠️ تعذر تحديث أرقام البطل {hid}: {exc}")
+        print(f"📊 أرقام اتحدّثت لبطل واحد من غير تفاصيل: {stats_patched}")
 
         added_ids = sorted({str(r["id"]) for r in hero_rows} - before_ids)
         added_names = [
@@ -750,7 +868,7 @@ async def sync_all(concurrency: int = 2) -> None:
             if str(r["id"]) in set(added_ids)
         ]
 
-        print(f"🎉 اكتملت المزامنة بنجاح! إجمالي الأبطال المحدّثين: {len(hero_rows)}")
+        print(f"🎉 اكتملت المزامنة! أبطال اتسحبوا: {len(hero_rows)} · متخطّين: {len(heroes_skipped)}")
         log_sync_run(
             supabase,
             started_at=started_at,
@@ -759,9 +877,21 @@ async def sync_all(concurrency: int = 2) -> None:
             added_names=added_names,
             season_id=season_id,
             season_name=season_name,
-            ok=True,
+            ok=not detail_failures,
+            error=(
+                f"{len(detail_failures)} بطل فشل جلب تفاصيله (بلوك/rate limit؟): "
+                + ", ".join(detail_failures[:15])
+                if detail_failures
+                else None
+            ),
             run_id=run_id,
         )
+        if detail_failures:
+            raise RuntimeError(
+                f"{len(detail_failures)} بطل فشل جلب تفاصيله من Camp — "
+                f"الأرجح بلوك أو rate limit. الصفوف القديمة سيبت زي ما هي: "
+                + ", ".join(detail_failures[:15])
+            )
 
     except Exception as exc:
         log_sync_run(
@@ -916,4 +1046,4 @@ if __name__ == "__main__":
     elif "--check" in sys.argv:
         asyncio.run(check_source())
     else:
-        asyncio.run(sync_all())
+        asyncio.run(sync_all(full="--full" in sys.argv))
