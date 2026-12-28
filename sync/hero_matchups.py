@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 HOKMETA_COUNTER_PAGE = "https://hokmeta.com/hero/{slug}/counters/"
@@ -611,6 +613,32 @@ def http_text(url: str) -> str:
     return http_bytes(url).decode("utf-8", "replace")
 
 
+# التوازي: صفحات العلاقات كانت بتتسحب واحدة ورا التانية مع وقفة 0.15 ثانية لكل
+# بطل، فالسحب كان بياخد دقايق (120 بطل). نفس نمط سحب المعدات: 8 طلبات مع بعض،
+# والتوقف اليدوي بيتشال لأن الضغط الحقيقي على المصدر بقى محسوب بالتوازي ده.
+CONCURRENCY = max(1, int(os.environ.get("MATCHUP_CONCURRENCY", "8")))
+
+
+def fetch_many(urls: List[str], decode: bool = True) -> Dict[str, Tuple[Optional[Any], Optional[str]]]:
+    """سحب صفحات كتير على التوازي — بيرجع url ← (المحتوى، الخطأ).
+
+    كل صفحة لوحدها: فشل واحدة مايوقفش الباقي، والخطأ بيرجع مع الـurl عشان
+    يتسجل في تقرير التشغيل بدل ما يضيع.
+    """
+    def one(url: str):
+        try:
+            data = http_bytes(url)
+            return url, (data.decode("utf-8", "replace") if decode else data), None
+        except Exception as exc:  # noqa: BLE001 - صفحة واحدة
+            return url, None, str(exc)
+
+    out: Dict[str, Tuple[Optional[Any], Optional[str]]] = {}
+    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+        for url, content, error in pool.map(one, list(dict.fromkeys(urls))):
+            out[url] = (content, error)
+    return out
+
+
 def collect_sources(
     heroes: List[Dict[str, Any]],
     hokmeta_rows: List[Dict[str, Any]],
@@ -655,18 +683,18 @@ def collect_sources(
             return
         sources.setdefault((loser, winner), set()).add(tag)
 
-    # 1) صفحات الكونتر في hokmeta
+    # 1) صفحات الكونتر في hokmeta — على التوازي
+    page_urls = {slug: HOKMETA_COUNTER_PAGE.format(slug=slug) for slug in slug_to_id}
+    pages = fetch_many(list(page_urls.values()))
     for slug, page_hero in sorted(slug_to_id.items()):
-        try:
-            raw = http_text(HOKMETA_COUNTER_PAGE.format(slug=slug))
-        except Exception as exc:  # noqa: BLE001
-            report["pageFailures"].append({"slug": slug, "error": str(exc)})
+        raw, error = pages.get(page_urls[slug], (None, "لم تُسحب"))
+        if raw is None:
+            report["pageFailures"].append({"slug": slug, "error": error})
             continue
         for counter_name in parse_hokmeta_counter_page(raw):
             counter_id = name_to_id.get(counter_name)
             if counter_id:
                 add(page_hero, counter_id, "hokmeta_pages")
-        _time.sleep(0.15)
 
     # 2) علاقات الأبطال الرسمية في pvp.qq.com (ids بس)
     try:
@@ -675,9 +703,16 @@ def collect_sources(
         cn_list = []
         report["cnFailures"].append({"heroList": str(exc)})
     cn_ids = {str(entry.get("ename")) for entry in cn_list if entry.get("ename") is not None}
-    for hero_id in sorted(cn_ids & set(by_id)):
+    cn_targets = sorted(cn_ids & set(by_id))
+    cn_urls = {hero_id: CN_HERO_DETAIL.format(hero_id=hero_id) for hero_id in cn_targets}
+    cn_pages = fetch_many(list(cn_urls.values()), decode=False)
+    for hero_id in cn_targets:
+        payload, error = cn_pages.get(cn_urls[hero_id], (None, "لم تُسحب"))
+        if payload is None:
+            report["cnFailures"].append({"hero": hero_id, "error": error})
+            continue
         try:
-            relations = parse_cn_hero_relations(http_bytes(CN_HERO_DETAIL.format(hero_id=hero_id)))
+            relations = parse_cn_hero_relations(payload)
         except Exception as exc:  # noqa: BLE001
             report["cnFailures"].append({"hero": hero_id, "error": str(exc)})
             continue
@@ -685,7 +720,6 @@ def collect_sources(
             add(target, hero_id, "cn_official")
         for source in relations.get("losesTo", []):
             add(hero_id, source, "cn_official")
-        _time.sleep(0.15)
 
     # 3) hokstats: مجمّع بيدي الاتجاهين لكل بطل (Strong against / Countered by)
     try:
