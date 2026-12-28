@@ -3684,6 +3684,19 @@ def _run_sync() -> int:
         print(f"\n=== مرشحين للمسح (محتاجين موافقة قبل أي حذف) === {len(candidates)}")
         for row in candidates[:20]:
             print(f"  • {row['kind']}: {row['name']} ({row['id']}) — {row['why']}")
+    # التكرار جوه نفس الفئة: الصف المكرر بيتخفي (is_visible=false) ومابيتحذفش،
+    # وبيتسجل هنا بالاسم عشان يبان في التقرير مش يتخفي مع الإخفاء.
+    hidden_dups: List[Dict[str, Any]] = []
+    for kind, entry in (details.get("duplicates") or {}).items():
+        for row in (entry or {}).get("found") or []:
+            hidden_dups.append(
+                {"kind": kind, "id": row["hidden"], "kept": row["kept"], "why": row["why"]}
+            )
+    details["hiddenDuplicates"] = hidden_dups
+    if hidden_dups:
+        print(f"\n=== صفوف مكررة متخفية (is_visible=false، مفيش حذف) === {len(hidden_dups)}")
+        for row in hidden_dups[:20]:
+            print(f"  • {row['kind']}: {row['id']} — زي {row['kept']} ({row['why']})")
     if sync.report:
         details["aux"] = sync.report
     details["apply"] = apply
