@@ -1387,6 +1387,10 @@ class Sync:
         self.builds_offset = 0
         self.only_missing = False
         self.skip_builds = False
+        # الحذف مقفول في السحب العادي. بيتفتح بس في وضع prune، اللي بيتشغّل
+        # بأمر صريح وقايمة ids موافق عليها.
+        self.allow_delete = False
+        self.prune_mode = False
         # رقم صف التشغيل في sync_runs — بيتفتح في الأول وبيتختم في الآخر،
         # عشان الشاشة تعرض تقدّم حقيقي وتلاقي رقم التشغيل على GitHub.
         self.run_id: Optional[int] = None
@@ -1431,6 +1435,26 @@ class Sync:
             return
         for start in range(0, len(rows), 100):
             self.client.table(table).insert(rows[start : start + 100]).execute()
+
+    def delete_row(self, table: str, row_id: str) -> None:
+        """حذف صف واحد — من وضع prune بس، وبعد موافقة صريحة على الـid.
+
+        السحب العادي مابيوصّلش هنا أصلًا: `allow_delete` بيتفتح في وضع المسح
+        لوحده، والاستثناء هنا حزام أمان لو حد نادى الحذف من مسار تاني.
+        """
+        if not self.apply or not self.allow_delete:
+            raise RuntimeError("حذف صف مسموح في وضع prune بس (بأمر صريح وقايمة موافق عليها)")
+        self.client.table(table).delete().eq("id", row_id).execute()
+
+    @staticmethod
+    def names_by_id(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+        """id ← الاسم الإنجليزي، لتقرير مرشحين المسح (أسماء مش ids بس)."""
+        out: Dict[str, str] = {}
+        for row in rows:
+            name = row.get("name") or {}
+            if isinstance(name, dict):
+                out[row["id"]] = ((name.get("en") or name.get("ar") or "") or "").strip()
+        return out
 
     # -- بيلدات وكومبوز الأبطال ---------------------------------------------
     def sync_hero_builds_hokstats(self) -> Dict[str, Any]:
@@ -2162,29 +2186,82 @@ class Sync:
             r["id"] for r in db_rows if r.get("source_id") and r["source_id"] not in present
         )
 
-    def hide_stale(self, table: str, kind: str, stale: List[str]) -> Dict[str, Any]:
-        """إخفاء (مش حذف) صف غاب عن المصدر في تشغيلين ورا بعض.
+    def hide_stale(
+        self,
+        table: str,
+        kind: str,
+        stale: List[str],
+        names: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """صف غاب عن المصدر: بيفضل زي ما هو — مفيش إخفاء ولا حذف.
 
-        غياب تشغيل واحد = فترة سماح: المصدر ممكن يرجع خطأ مؤقت أو صفحة ناقصة،
-        وإخفاء معدة شغالة في اللعبة أسوأ من سيبها يوم زيادة. التشغيل التاني
-        بيثبّت. الصف اللي اتخفت كده بيدخل في `hidden` ومابيتلمسش تاني، فلو حد
-        رجّع `is_visible` بإيده السحب مابيرجّعش يخفيها.
+        القاعدة الثابتة: أي صف موجود عندنا ومش موجود في المصدر يفضل ظاهر زي ما
+        هو، وبيتسجل في تقرير التشغيل كـ«مرشح للمسح» (اسم + id + سبب) ويتعرض على
+        صاحب البيانات. المسح الفعلي ليه وضع لوحده (`--prune`) بأمر صريح وقايمة
+        ids موافق عليها. السبب: المصدر ممكن يكون ناقص مؤقتًا، وإخفاء معدة شغالة
+        في اللعبة أسوأ من سيبها.
         """
         prev = self.previous_stale().get(kind) or {}
         already_hidden = set(prev.get("hidden") or [])
-        # قاعدة طارق: أي صف موجود عندنا ومش موجود في المصدر يفضل زي ما هو
-        # (مفيش إخفاء ولا حذف)، وبيتسجل تحذير في تقرير التشغيل بس.
         if stale:
             print(
                 f"  ⚠️ {len(stale)} صف في القاعدة ومش في المصدر — سايبهم زي ما هم: "
                 + ", ".join(stale[:8])
             )
+        names = names or {}
+        candidates = [
+            {"id": row_id, "name": names.get(row_id) or row_id, "why": "غايب عن المصدر"}
+            for row_id in stale
+        ]
         return {
             "candidates": stale,
+            "candidateNames": candidates,
             "grace": [],
             "hiddenNow": [],
             "hidden": sorted(already_hidden),
             "keptVisible": sorted(stale),
+        }
+
+    def prune_rows(self, approved: List[str]) -> Dict[str, Any]:
+        """مسح الصفوف الموافق عليها بس، واللي غايبة عن المصدر فعلًا.
+
+        بيتنادى من وضع `--prune` بس. أي id في القايمة ومش في القاعدة، أو لسه
+        موجود في المصدر، بيترفض ويتسجل سببه — مابيتحذفش. ولو المصدر مارجعش
+        (شبكة/شكل مختلف) المسح بيتوقف كله بدل ما يحذف بالغلط.
+        """
+        wanted = {str(x).strip() for x in approved if str(x).strip()}
+        tables = (
+            ("equipment", "items", fetch_items),
+            ("talents", "arcana", fetch_arcana),
+            ("spells", "spells", fetch_spells),
+        )
+        deleted: List[Dict[str, Any]] = []
+        rejected: List[Dict[str, Any]] = []
+        candidates: Dict[str, List[str]] = {}
+        in_db: set = set()
+        for table, kind, fetcher in tables:
+            db_rows = self.read_table(table, "id,name,source_id")
+            names = self.names_by_id(db_rows)
+            try:
+                source_ids = {row["source_id"] for row in fetcher()}
+            except Exception as exc:  # noqa: BLE001 - مسح بلا مصدر = خطر
+                raise RuntimeError(f"{table}: تعذر قراءة المصدر ({exc}) — المسح اتوقف") from exc
+            stale = set(self.stale_ids(db_rows, source_ids))
+            candidates[kind] = sorted(stale)
+            for row_id in sorted(wanted & {row["id"] for row in db_rows}):
+                in_db.add(row_id)
+                if row_id not in stale:
+                    rejected.append({"id": row_id, "table": table, "why": "لسه موجود في المصدر"})
+                    continue
+                self.delete_row(table, row_id)
+                deleted.append({"id": row_id, "table": table, "name": names.get(row_id) or row_id})
+        for row_id in sorted(wanted - in_db):
+            rejected.append({"id": row_id, "table": None, "why": "مش موجود في القاعدة"})
+        return {
+            "approved": sorted(wanted),
+            "deleted": deleted,
+            "rejected": rejected,
+            "candidates": candidates,
         }
 
     def guard_duplicates(
@@ -2578,6 +2655,7 @@ class Sync:
             "equipment",
             "items",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
+            self.names_by_id(db_rows),
         )
         # وصف المعدة العربي: بيتكتب هنا وقت المزامنة، مش بإيد في seed.
         descriptions = self.fill_short_descriptions()
@@ -2748,6 +2826,7 @@ class Sync:
             "talents",
             "arcana",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
+            self.names_by_id(db_rows),
         )
         return {
             "sourceCount": len(source_rows),
@@ -2924,6 +3003,7 @@ class Sync:
             "spells",
             "spells",
             self.stale_ids(db_rows, (s["source_id"] for s in source_rows), official_ids),
+            self.names_by_id(db_rows),
         )
         return {
             "sourceCount": len(source_rows),
@@ -3057,7 +3137,9 @@ class Sync:
         row = {
             "started_at": started_at,
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "mode": "check" if not self.apply else os.environ.get("SYNC_TRIGGER", "manual"),
+            "mode": "check"
+            if not self.apply
+            else ("prune" if self.prune_mode else os.environ.get("SYNC_TRIGGER", "manual")),
             "source": "game_data",
             "actor": os.environ.get("SYNC_TRIGGER", "manual"),
             "found": found,
@@ -3116,6 +3198,39 @@ def _log_fatal(exc: BaseException) -> None:
     sync.log_run(False, details, started_at, 0, 0)
 
 
+def _run_prune(sync, approved: List[str], args, details: Dict[str, Any], started_at: str) -> int:
+    """وضع المسح: حذف الصفوف الموافق عليها بس، بأمر صريح لوحده.
+
+    السحب العادي مابيوصلش هنا. مفيش مسح من غير قايمة ids، ومفيش مسح في وضع
+    الفحص، وأي id مش «غايب عن المصدر» بيترفض.
+    """
+    if not sync.apply:
+        print("❌ وضع المسح مايشتغلش مع --check — المسح أمر صريح لوحده")
+        return 2
+    if not approved:
+        print("❌ وضع المسح محتاج قايمة ids موافق عليها: --prune-ids أو --prune-file")
+        return 2
+    print(f"\n=== مسح: {len(approved)} صف موافق عليه ===")
+    sync.prune_mode = True
+    sync.allow_delete = True
+    try:
+        result = sync.prune_rows(approved)
+    finally:
+        sync.allow_delete = False
+    details["mode"] = "prune"
+    details["prune"] = result
+    details["changedRows"] = len(result["deleted"])
+    details["hasChanges"] = bool(result["deleted"])
+    print(f"اتمسح: {len(result['deleted'])} | اترفض: {len(result['rejected'])}")
+    for row in result["deleted"]:
+        print(f"  🗑️ {row['table']}/{row['id']} — {row['name']}")
+    for row in result["rejected"]:
+        print(f"  ⏭️ {row['id']} — {row['why']}")
+    if not args.no_log:
+        sync.log_run(True, details, started_at, 0, 0)
+    return 0
+
+
 def main() -> int:
     """المسار العادي، وأي استثناء بيطلع منه بيتسجل في `sync_runs` قبل الخروج."""
     try:
@@ -3154,7 +3269,25 @@ def _run_sync() -> int:
         action="store_true",
         help="وصف المعدات العربي بس: بيكمّل اللي فاضي أو اللي نازل إنجليزي fallback",
     )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="وضع المسح: بيحذف الصفوف الموافق عليها بس (محتاج --prune-ids أو --prune-file)",
+    )
+    parser.add_argument("--prune-ids", default="", help="ids الموافق على مسحها، مفصولة بفواصل")
+    parser.add_argument("--prune-file", default="", help="ملف فيه id في كل سطر (أو JSON array)")
     args = parser.parse_args()
+
+    approved: List[str] = []
+    if args.prune_ids:
+        approved += [part.strip() for part in args.prune_ids.split(",") if part.strip()]
+    if args.prune_file:
+        with open(args.prune_file, encoding="utf-8") as handle:
+            raw = handle.read().strip()
+        if raw.startswith("["):
+            approved += [str(x).strip() for x in json.loads(raw) if str(x).strip()]
+        else:
+            approved += [line.strip() for line in raw.splitlines() if line.strip()]
 
     apply = not args.check
     url = os.environ.get("SUPABASE_URL")
@@ -3178,6 +3311,9 @@ def _run_sync() -> int:
     # صف «جاري» بيتفتح في وضع السحب بس (الفحص مايكتبش صفوف مؤقتة).
     if apply and not (args.translate_only or args.builds_only or args.descriptions_only):
         sync.start_run()
+
+    if args.prune:
+        return _run_prune(sync, approved, args, details, started_at)
 
     if args.descriptions_only:
         # وصف المعدات لوحده: بيكمّل اللي فاضي أو اللي نازل إنجليزي fallback،
@@ -3535,6 +3671,19 @@ def _run_sync() -> int:
         for failure in SOURCE_FAILURES:
             print(f"   - {failure}")
         status = 1
+    # مرشحين المسح: كل صف عندنا ومش في المصدر، بالاسم والسبب. بيتعرض على صاحب
+    # البيانات، ومابيتحذفش غير في وضع prune بأمر صريح.
+    candidates: List[Dict[str, Any]] = []
+    for kind, entry in (details.get("stale") or {}).items():
+        for row in (entry or {}).get("candidateNames") or []:
+            candidates.append(
+                {"kind": kind, "id": row["id"], "name": row["name"], "why": row["why"]}
+            )
+    details["pruneCandidates"] = candidates
+    if candidates:
+        print(f"\n=== مرشحين للمسح (محتاجين موافقة قبل أي حذف) === {len(candidates)}")
+        for row in candidates[:20]:
+            print(f"  • {row['kind']}: {row['name']} ({row['id']}) — {row['why']}")
     if sync.report:
         details["aux"] = sync.report
     details["apply"] = apply

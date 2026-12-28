@@ -1,0 +1,51 @@
+# .github/workflows/prune.yml
+#
+# مسح صفوف — بأمر صريح بس.
+#
+# السحب العادي (sync.yml) مابيحذفش أي صف: أي صف موجود عندنا ومش موجود في
+# المصدر بيفضل زي ما هو وبيتسجل في تقرير «مرشحين للمسح». الملف ده هو الطريق
+# الوحيد للحذف: بيتشغّل يدوي بقايمة ids موافق عليها، ومابيحذفش غير الصفوف اللي
+# لسه غايبة عن المصدر فعلًا. مفيش كرون.
+
+name: Prune rows (approved only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: "ids الموافق على مسحها، مفصولة بفواصل"
+        required: true
+      reason:
+        description: "سبب المسح (بيتسجل في السجل)"
+        required: false
+        default: "approved"
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    name: Prune → Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install sync dependencies
+        run: pip install -r sync/requirements.txt
+
+      - name: Prune approved rows
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYNC_TRIGGER: prune
+        run: |
+          echo "سبب المسح: ${{ inputs.reason }}"
+          python sync/sync_game_data.py --prune --prune-ids "${{ inputs.ids }}"
