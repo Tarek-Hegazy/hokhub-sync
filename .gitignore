@@ -1,0 +1,8 @@
+# كاش المصادر المحلي — بيتولد من جديد
+sync/hok_api_cache.db
+data/
+tier-list.json
+__pycache__/
+*.pyc
+.env
+.env.*
