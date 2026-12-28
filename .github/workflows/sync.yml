@@ -38,9 +38,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "apply = سحب فعلي، check = كشف التغييرات بس، translate = ترجمة اللي لسه إنجليزي"
+        description: "auto = فحص وبعدها سحب لو فيه تغييرات (زي الكرون)، apply = سحب فعلي، check = كشف التغييرات بس، translate = ترجمة اللي لسه إنجليزي"
         type: choice
-        options: [apply, check, translate]
+        options: [auto, apply, check, translate]
         default: apply
       reason:
         description: "سبب التشغيل اليدوي (بيتسجل في السجل)"
