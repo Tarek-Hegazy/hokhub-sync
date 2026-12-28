@@ -2171,23 +2171,20 @@ class Sync:
         رجّع `is_visible` بإيده السحب مابيرجّعش يخفيها.
         """
         prev = self.previous_stale().get(kind) or {}
-        prev_candidates = set(prev.get("candidates") or [])
         already_hidden = set(prev.get("hidden") or [])
-        hidden_now: List[str] = []
-        for row_id in stale:
-            if row_id in already_hidden:
-                continue
-            if row_id in prev_candidates:
-                self.update_row(table, row_id, {"is_visible": False, "hidden_reason": "stale"})
-                if self.apply:
-                    hidden_now.append(row_id)
+        # قاعدة طارق: أي صف موجود عندنا ومش موجود في المصدر يفضل زي ما هو
+        # (مفيش إخفاء ولا حذف)، وبيتسجل تحذير في تقرير التشغيل بس.
+        if stale:
+            print(
+                f"  ⚠️ {len(stale)} صف في القاعدة ومش في المصدر — سايبهم زي ما هم: "
+                + ", ".join(stale[:8])
+            )
         return {
             "candidates": stale,
-            "grace": sorted(
-                r for r in stale if r not in prev_candidates and r not in already_hidden
-            ),
-            "hiddenNow": hidden_now,
-            "hidden": sorted(already_hidden | set(hidden_now)),
+            "grace": [],
+            "hiddenNow": [],
+            "hidden": sorted(already_hidden),
+            "keptVisible": sorted(stale),
         }
 
     def guard_duplicates(
