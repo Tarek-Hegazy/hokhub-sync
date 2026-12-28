@@ -2291,6 +2291,9 @@ class Sync:
 
         attributes_fixed: List[Dict[str, Any]] = []
         price_fixed: List[Dict[str, Any]] = []
+        passives_fixed: List[Dict[str, Any]] = []
+        description_fixed: List[Dict[str, Any]] = []
+        category_fixed: List[Dict[str, Any]] = []
         plan = build_match_plan(source_rows, db_rows, by_source_id, by_name)
         for source in source_rows:
             matched = plan.get(source["source_id"])
@@ -2451,10 +2454,42 @@ class Sync:
                     changes["image_url"] = source["icon"]
             if category_wrong:
                 changes["category"] = [desired_category]
+                category_fixed.append(
+                    {
+                        "id": row["id"],
+                        "name": source["name_en"],
+                        "from": [c.get("en") for c in (row.get("category") or []) if isinstance(c, dict)],
+                        "to": [desired_category.get("en")],
+                    }
+                )
             if passives_wrong:
                 changes["passives"] = parsed_passives
+                passives_fixed.append(
+                    {
+                        "id": row["id"],
+                        "name": source["name_en"],
+                        "from": [
+                            f"{entry.get('name') or ''}: {entry.get('description') or ''}"
+                            for entry in (row.get("passives") or [])
+                            if isinstance(entry, dict)
+                        ],
+                        "to": [
+                            f"{(entry.get('name') or {}).get('en') or ''}: "
+                            f"{(entry.get('description') or {}).get('en') or ''}"
+                            for entry in parsed_passives
+                        ],
+                    }
+                )
             if description_wrong:
                 changes["source_description"] = desired_description
+                description_fixed.append(
+                    {
+                        "id": row["id"],
+                        "name": source["name_en"],
+                        "from": str(row.get("source_description") or "")[:200],
+                        "to": desired_description[:200],
+                    }
+                )
 
             updates.append({"id": row["id"], "changes": changes})
 
@@ -2491,6 +2526,9 @@ class Sync:
             "duplicates": duplicates,
             "attributesFixed": attributes_fixed,
             "priceFixed": price_fixed,
+            "passivesFixed": passives_fixed,
+            "descriptionFixed": description_fixed,
+            "categoryFixed": category_fixed,
             "descriptions": descriptions,
             "unknownStatLabels": unknown_stat_labels(source_rows),
         }
