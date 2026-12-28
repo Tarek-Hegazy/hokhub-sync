@@ -76,6 +76,7 @@ jobs:
         run: pip install -r sync/requirements.txt
 
       - name: Run sync
+        id: sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -92,8 +93,10 @@ jobs:
             if [ "$(python sync/check_has_changes.py camp --max-age-minutes 30)" = "true" ]; then
               echo "✅ فيه تغييرات — بنكمل سحب"
               python sync/sync_hok_to_supabase.py || exit 1
+              echo "applied=true" >> "$GITHUB_OUTPUT"
             else
               echo "✅ مفيش تغييرات — مفيش سحب"
+              echo "applied=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             exit 0
@@ -104,7 +107,7 @@ jobs:
             if [ "${{ github.event.inputs.mode }}" = "check" ]; then
               python sync/sync_hok_to_supabase.py --diff && exit 0
             else
-              python sync/sync_hok_to_supabase.py && exit 0
+              python sync/sync_hok_to_supabase.py && echo "applied=true" >> "$GITHUB_OUTPUT" && exit 0
             fi
             echo "المحاولة $attempt فشلت — استنى 45 ثانية"
             sleep 45
@@ -113,7 +116,10 @@ jobs:
           exit 1
 
       # علاقات الأبطال بتتشغّل مع الأبطال، مش لوحدها: مصدر واحد، وبتتكتب ids.
+      # مابيشتغلش في وضع الفحص، ولا لما الفحص يقول مفيش تغييرات: الفحص
+      # مايكتبش داتا، و«مفيش تغييرات» معناها مفيش كتابة أصلًا.
       - name: Run hero relations sync
+        if: steps.sync.outputs.applied == 'true'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -130,6 +136,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq webp
 
       - name: Mirror new hero images as WebP
+        # تحويل ورفع الصور = كتابة (Storage + أعمدة الويب). مابيشتغلش في الفحص.
+        if: github.event.inputs.mode != 'check'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -207,6 +215,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq webp
 
       - name: Mirror new images as WebP
+        if: github.event.inputs.mode != 'check'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
