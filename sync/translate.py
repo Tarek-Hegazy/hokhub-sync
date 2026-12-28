@@ -27,7 +27,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Iterable, Any, Dict, List, Optional, Tuple
 
 ARABIC = re.compile(r"[\u0600-\u06FF]")
 LATIN = re.compile(r"[A-Za-z]{2,}")
@@ -94,6 +94,9 @@ class Translator:
         self.provider = (provider or os.environ.get("TRANSLATE_PROVIDER") or "gemini").lower()
         self.model = DEFAULT_MODEL
         self._key: Optional[str] = None
+        # كاش في الذاكرة للترجمات: بيتملى مرة واحدة بـprefetch بدل استعلام لكل نص.
+        self._cache: Dict[str, Optional[Tuple[str, str]]] = {}
+        self._prefetched: set = set()
         self.api_calls = 0
         self.cache_hits = 0
         self.failures: List[Dict[str, str]] = []
@@ -144,7 +147,44 @@ class Translator:
         return None, last
 
     # -- الكاش -------------------------------------------------------------
+    def prefetch(self, digests: Iterable[str]) -> None:
+        """جلب ترجمات كل النصوص المطلوبة في استعلام واحد بدل استعلام لكل نص.
+
+        خطوة الترجمة كانت بتسأل الداتابيز عن كل نص لوحده (مئات الاستعلامات في
+        التشغيل)، وده اللي كان بيطوّل الفحص. لو الاستعلام فشل بنرجع للطريقة
+        القديمة (استعلام لكل نص) — التحسين أداء بس، مش تغيير دقة.
+        """
+        pending = [d for d in dict.fromkeys(digests) if d and d not in self._prefetched]
+        if not pending:
+            return
+        try:
+            for start in range(0, len(pending), 100):
+                chunk = pending[start : start + 100]
+                rows = (
+                    self.client.table("translations")
+                    .select("source_hash,arabic,provider")
+                    .in_("source_hash", chunk)
+                    .execute()
+                    .data
+                    or []
+                )
+                found = {}
+                for row in rows:
+                    found[row["source_hash"]] = (
+                        row.get("arabic") or "",
+                        row.get("provider") or "",
+                    )
+                for digest in chunk:
+                    self._cache[digest] = found.get(digest)  # type: ignore[assignment]
+                    self._prefetched.add(digest)
+        except Exception as exc:  # noqa: BLE001 - الفشل بيرجّعنا للطريقة القديمة
+            print(f"⚠️ تعذر جلب كاش الترجمة دفعة واحدة ({exc}) — هرجع استعلام لكل نص")
+            self._prefetched.clear()
+            self._cache.clear()
+
     def cached(self, digest: str) -> Optional[Tuple[str, str]]:
+        if digest in self._prefetched:
+            return self._cache.get(digest)
         try:
             rows = (
                 self.client.table("translations")
@@ -158,13 +198,20 @@ class Translator:
         except Exception:  # noqa: BLE001
             return None
         if not rows:
+            self._cache[digest] = None  # type: ignore[assignment]
+            self._prefetched.add(digest)
             return None
-        return (rows[0].get("arabic") or "", rows[0].get("provider") or "")
+        value = (rows[0].get("arabic") or "", rows[0].get("provider") or "")
+        self._cache[digest] = value
+        self._prefetched.add(digest)
+        return value
 
     def store(self, digest, text, arabic, field, table, row_id, flags) -> None:
         if not self.apply:
             return
         existing = self.cached(digest)
+        self._cache[digest] = (arabic, self.provider)
+        self._prefetched.add(digest)
         if existing and existing[1] == "human":
             return  # التصحيح البشري بيغلب الآلي للأبد
         try:
