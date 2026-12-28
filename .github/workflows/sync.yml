@@ -1,26 +1,225 @@
-name: Monthly HokHub Sync
+# .github/workflows/sync.yml
+#
+# ريبو السحب المستقل (hokhub-sync) — كل سحب بيانات اللعبة إلى Supabase.
+# ريبو التطبيق (hok-hub-app) فاضل private ومالوش علاقة بالسحب.
+#
+# سحب بيانات اللعبة إلى Supabase — مرة واحدة أسبوعيًا: الاثنين 04:23 UTC =
+# 06:23 القاهرة، أو فورًا من زرار الأدمن «سحب إجباري الآن».
+#
+# اللي بيتسحب في نفس التشغيل: الأبطال (Camp)، المعدات والأركانا والتعويذات
+# (HOKMeta وHubGame)، مواجهات الأبطال، والصور WebP.
+#
+# ليه أسبوعي؟ Camp بيضيف بطل جديد مرة كل موسم/باتش (كل 2-3 أسابيع)، والسحب
+# بيكلّم تفاصيل ~120 بطل، فالأسبوعي بيمسك كل إصدار في أقل من 7 أيام من غير ما
+# نضرب المصدر كل يوم. الحاجة العاجلة ليها الزرار.
+#
+# الأسرار المطلوبة (Settings → Secrets → Actions): SUPABASE_URL و
+# SUPABASE_SERVICE_ROLE_KEY.
+
+name: Hero data sync (Camp)
+
 on:
+  # مفيش trigger على الدمج: أول تشغيل بعد الدمج بيبقى يدوي (workflow_dispatch)
+  # للتحقق، وبعدها الجدول بياخد شغله لوحده.
+  #
+  # كرون واحد بس: الاثنين 04:23 UTC = 06:23 القاهرة، أسبوعي.
+  # مفيش تشغيل يومي — أي كلام عن «كل يوم 05:23» أو «07:23 القاهرة» قديم ومتشالش.
+  #
+  # ليه أسبوعي؟ الباتشات بتنزل كل 2-3 أسابيع، والسحب بيكلّم ~120 بطل و~150 صف
+  # بيانات، فالأسبوعي بيمسك كل إصدار في أقل من 7 أيام من غير ما نضرب المصادر
+  # كل يوم. الحاجة العاجلة ليها زرار الأدمن.
+  #
+  # الدقيقة 23 مش :00 ولا :30 بقصد: الساعة 04:00 أكتر دقيقة مشغولة في كرون
+  # جيتهاب، والتشغيل المجدول فيها بيتأخر أو بيتشال. 23 دقيقة بره الزحمة.
   schedule:
-    - cron: "0 3 1 * *"
+    - cron: "23 4 * * 1"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "apply = سحب فعلي، check = كشف التغييرات بس، translate = ترجمة اللي لسه إنجليزي"
+        type: choice
+        options: [apply, check, translate]
+        default: apply
+      reason:
+        description: "سبب التشغيل اليدوي (بيتسجل في السجل)"
+        required: false
+        default: "force-now"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hero-data-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
+    name: Camp → Supabase
+    # الأبطال أسبوعي (120 طلب)، فبيتشغل على كرون الاثنين بس — والزرار اليدوي
+    # بيشغل الاتنين على طول.
+    if: github.event.inputs.mode != 'translate' && (github.event_name != 'schedule' || github.event.schedule == '23 4 * * 1')
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: pip install -r requirements.txt
-      - run: python sync_hok_to_supabase.py
+          python-version: "3.11"
+
+      - name: Install sync dependencies
+        run: pip install -r sync/requirements.txt
+
+      - name: Run sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      - run: python sync_skins.py
+          SYNC_TRIGGER: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.mode == 'check' && 'check' || 'force-now') || 'schedule' }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # محاولتين: لو Camp أو الشبكة رجعوا خطأ مؤقت، السحب بيعيد لوحده.
+          for attempt in 1 2; do
+            echo "محاولة $attempt"
+            if [ "${{ github.event.inputs.mode }}" = "check" ]; then
+              python sync/sync_hok_to_supabase.py --diff && exit 0
+            else
+              python sync/sync_hok_to_supabase.py && exit 0
+            fi
+            echo "المحاولة $attempt فشلت — استنى 45 ثانية"
+            sleep 45
+          done
+          echo "السحب فشل في المحاولتين"
+          exit 1
+
+      # علاقات الأبطال بتتشغّل مع الأبطال، مش لوحدها: مصدر واحد، وبتتكتب ids.
+      - name: Run hero relations sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      - run: python sync_codes.py
+          SYNC_TRIGGER: ${{ github.event_name == 'workflow_dispatch' && 'force-now' || 'schedule' }}
+        run: python sync/sync_game_data.py --matchups-only
+
+      # نفس خطوة الصور، للأبطال (صورة الهيد + الغلاف). فشلها مايفشّلش السحب.
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install WebP converter
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq webp
+
+      - name: Mirror new hero images as WebP
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node supabase/scripts/webp_migrate.mjs --table heroes --apply || echo "⚠️ فشل تحويل صور الأبطال — الأصلية شغالة كـfallback"
+
+  # المعدات والأركانا والتعويذات: مصدر مختلف عن Camp (Camp ماعندهوش غير
+  # الأبطال)، فبيشتغل في job منفصل — فشل واحد فيهم مايوقفش التاني.
+  game-data:
+    name: Game data → Supabase (items · arcana · spells)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install sync dependencies
+        run: pip install -r sync/requirements.txt
+
+      - name: Run game data sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYNC_TRIGGER: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.mode == 'check' && 'check' || 'force-now') || 'schedule' }}
+        run: |
+          if [ "${{ github.event.inputs.mode }}" = "translate" ]; then
+            python sync/sync_game_data.py --translate-only
+          elif [ "${{ github.event.inputs.mode }}" = "check" ]; then
+            python sync/sync_game_data.py --check --skip-matchups
+          else
+            python sync/sync_game_data.py --skip-matchups
+          fi
+
+      # فحص التطابق بعد السحب: أي صف مش مطابق للمصدر بيفشّل التشغيل، عشان
+      # الداتا الغلط ما توصلش للتطبيق من غير ما حد ياخد باله.
+      - name: Verify data against sources
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync/verify_data.py
+
+      # قايمة التير لكل مسار: بتتكتب في جدول tier_lists عشان التطبيق يقراها
+      # من غير ما نعمل ديبلوي لكل تحديث. فشلها مابيفشّلش باقي السحب.
+      - name: Sync per-lane tier list
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync/tier_list.py --out tier-list.json
+
+      # صور جديدة؟ بتتحول WebP داخلي في bucket `images` بعد السحب. أي فشل هنا
+      # مابيفشّلش السحب: الصف بيفضل على لينك المصدر الأصلي (fallback).
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install WebP converter
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq webp
+
+      - name: Mirror new images as WebP
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          for t in equipment spells talents; do
+            node supabase/scripts/webp_migrate.mjs --table "$t" --apply || echo "⚠️ فشل تحويل صور $t — الأصلية شغالة كـfallback"
+          done
+
+  # الأكواد والسكنات: مصدرين مختلفين عن اللي فوق، كل واحد معزول — فشل واحد
+  # فيهم بيدوّر أحمر في الخطوة بتاعته ومابيوقفش الباقي ولا بيمنع بقية السحب.
+  codes-and-skins:
+    name: Codes · skins
+    # الفحص (check) مابيكتبش أكواد: الكتابة في وضع السحب بس، عشان الفحص
+    # يبقى فحص فعلاً وميغيّرش أي داتا.
+    if: github.event.inputs.mode != 'translate' && github.event.inputs.mode != 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install sync dependencies
+        run: pip install -r sync/requirements.txt
+
+      # أكواد الاسترداد من Pocket Gamer → جدول redeem_codes
+      - name: Sync redeem codes
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync/sync_codes.py
+
+      # سكنات الأبطال من فاندوم + الأسماء العربية من الموقع الرسمي → hero_skins
+      - name: Sync hero skins
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python sync/sync_skins.py
