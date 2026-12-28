@@ -2291,12 +2291,30 @@ class Sync:
             )
             merged_attributes = merge_attributes(row.get("attributes"), desired_attributes)
             price_wrong = source["gold"] is not None and row.get("cost") != source["gold"]
+            # المقارنة حقل-بحقل قبل تخطي الصف: البصمة (`source_hash`) ممكن تكون
+            # مطابقة والنص المخزّن قديم (كتب مرة واحدة زمان وساب قيمة أقدم)،
+            # فالتخطي بالبصمة لوحدها بيسيب الغلط للأبد.
+            desired_category = pick_category(source, category_map)
+            parsed_passives = parse_passives(source["passives"])
+            desired_description = (source["description"] or "").strip()
+            category_wrong = bool(desired_category) and category_signature(
+                [desired_category]
+            ) != category_signature(row.get("category"))
+            passives_wrong = bool(parsed_passives) and passive_signature(
+                parsed_passives
+            ) != passive_signature(row.get("passives"))
+            description_wrong = bool(desired_description) and desired_description != str(
+                row.get("source_description") or ""
+            ).strip()
             if (
                 row.get("source_id") == source["source_id"]
                 and row.get("source_hash") == source_hash
                 and (row.get("name") or {}).get("ar")
                 and merged_attributes is None
                 and not price_wrong
+                and not category_wrong
+                and not passives_wrong
+                and not description_wrong
             ):
                 unchanged += 1
                 continue
@@ -2361,15 +2379,12 @@ class Sync:
                     # أيقونة مستضافة عند طرف تالت (hotlink) بتتبدل بأيقونة
                     # الـCDN الرسمي، عشان ماتبقاش معتمدة على موقع حد تاني.
                     changes["image_url"] = source["icon"]
-            category = pick_category(source, category_map)
-            if category and category_signature([category]) != category_signature(row.get("category")):
-                changes["category"] = [category]
-            parsed = parse_passives(source["passives"])
-            if parsed and passive_signature(parsed) != passive_signature(row.get("passives")):
-                changes["passives"] = parsed
-            description = (source["description"] or "").strip()
-            if description and description != str(row.get("source_description") or "").strip():
-                changes["source_description"] = description
+            if category_wrong:
+                changes["category"] = [desired_category]
+            if passives_wrong:
+                changes["passives"] = parsed_passives
+            if description_wrong:
+                changes["source_description"] = desired_description
 
             updates.append({"id": row["id"], "changes": changes})
 
@@ -2480,10 +2495,21 @@ class Sync:
             claimed.add(id(row))
             # البصمة مطابقة = مفيش كتابة. بس لو الصف لسه من غير اسم عربي
             # (اتضاف قبل ما القاموس يغطيه) بنكمّل عشان الترجمة تتطبق عليه.
+            desired_color = color_by_prefix.get(source["source_id"][:1])
+            color_wrong = bool(desired_color) and (
+                row.get("arcana_color") != desired_color or row.get("arcana_type") != desired_color
+            )
+            level_wrong = source["level"] is not None and str(row.get("max_level") or "") != str(
+                source["level"]
+            )
+            quantity_wrong = row.get("quantity") != 10
             if (
                 row.get("source_id") == source["source_id"]
                 and row.get("source_hash") == source_hash
                 and (row.get("name") or {}).get("ar")
+                and not color_wrong
+                and not level_wrong
+                and not quantity_wrong
             ):
                 unchanged += 1
                 continue
@@ -2513,15 +2539,12 @@ class Sync:
                 # أركانا الأيقونات بتاعتها كانت مستضافة عند zilliongamer؛
                 # بنستبدلها بأيقونة Symbol من CDN اللعبة الرسمي.
                 changes["icon_url"] = source["icon"]
-            color = color_by_prefix.get(source["source_id"][:1])
-            if color and (
-                row.get("arcana_color") != color or row.get("arcana_type") != color
-            ):
-                changes["arcana_color"] = color
-                changes["arcana_type"] = color
-            if source["level"] is not None and str(row.get("max_level") or "") != str(source["level"]):
+            if color_wrong:
+                changes["arcana_color"] = desired_color
+                changes["arcana_type"] = desired_color
+            if level_wrong:
                 changes["max_level"] = source["level"]
-            if row.get("quantity") != 10:
+            if quantity_wrong:
                 changes["quantity"] = 10
             benefits_patch = merge_localized(row.get("benefits"), source["stat"])
             if benefits_patch:
@@ -2649,10 +2672,23 @@ class Sync:
             claimed.add(id(row))
             # البصمة مطابقة = مفيش كتابة. بس لو الصف لسه من غير اسم عربي
             # (اتضاف قبل ما القاموس يغطيه) بنكمّل عشان الترجمة تتطبق عليه.
+            # نفس منطق المعدات: مقارنة حقل-بحقل قبل التخطي، عشان صف بصمته
+            # مطابقة وقيمه قديمة يتصلح بدل ما يتخطى.
+            spell_icon = source["icon"]
+            icon_wrong = bool(spell_icon) and row.get("image_url") not in (None, "") and (
+                not is_official_icon(row.get("image_url")) and is_official_icon(spell_icon)
+            )
+            if row.get("image_url") in (None, "") and spell_icon:
+                icon_wrong = True
+            cooldown_wrong = source["cooldown"] is not None and str(
+                row.get("cooldown") or ""
+            ) != str(source["cooldown"])
             if (
                 row.get("source_id") == source["source_id"]
                 and row.get("source_hash") == source_hash
                 and (row.get("name") or {}).get("ar")
+                and not icon_wrong
+                and not cooldown_wrong
             ):
                 unchanged += 1
                 continue
