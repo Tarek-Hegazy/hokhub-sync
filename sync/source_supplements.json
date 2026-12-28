@@ -1,0 +1,145 @@
+{
+  "_meta": {
+    "what": "صفوف اللعبة اللي المصدر العالمي (HOKMeta) ناقصها، لكنها موجودة في كتالوج اللعبة الرسمي (pvp.qq.com) — بتتضاف من هنا لحد ما المصدر العالمي يجيبها.",
+    "rule": "كل صف لازم يكون له source_id رسمي متأكد منه في الكتالوج الصيني، واسم إنجليزي مبني على نمط عائلة اللعبة اللي التطبيق مستخدمه أصلًا، واسم عربي من arabic_glossary.json. الإحصاءات والباسيف بتتاخد من الصفوف الشقيقة في نفس العائلة عشان الأربعة يتقروا كإخوات.",
+    "retire": "لو المصدر العالمي ضاف نفس الـsource_id، السحب بيتجاهل الصف اللي هنا وبياخد بيانات المصدر — من غير أي تدخل."
+  },
+  "items": [
+    {
+      "source_id": "1753",
+      "name_en": "Guardian - Howl",
+      "gold": 2080,
+      "level": 3,
+      "type": null,
+      "icon": "https://camp.honorofkings.com/social/game/BattleEquip/1753.png",
+      "description": "HP +1,200, MSPD +7.5%",
+      "passives": [],
+      "why": "الكتالوج الرسمي فيه 1753 (近卫·奔狼) بس المصدر العالمي ناقصه — عائلة الحارس في التطبيق عندها 3 من 4 بدائل (Radiance/Redemption/Starspring) والناقص هو Howl. الاسم الإنجليزي والعربي على نفس نمط 1723 (极影·奔狼 = Crimson Shadow - Howl) اللي التطبيق مستخدمه بالفعل.",
+      "row": {
+        "item_level": "advanced",
+        "category": [
+          {
+            "ar": "تجوال",
+            "en": "Roaming"
+          }
+        ],
+        "attributes": [
+          {
+            "name": {
+              "ar": "الصحة القصوى",
+              "en": "Max Health"
+            },
+            "value": "+1200"
+          },
+          {
+            "name": {
+              "ar": "سرعة الحركة",
+              "en": "Movement Speed"
+            },
+            "value": "+7.5%"
+          }
+        ],
+        "passives": [
+          {
+            "name": {
+              "ar": "هالة الحارس",
+              "en": "Guardian Aura"
+            },
+            "description": {
+              "ar": "يمنح الحلفاء ضمن نطاق 800 دفاعًا جسديًا وسحريًا إضافيًا.",
+              "en": "Grants nearby allies additional Physical and Magical Defense."
+            }
+          },
+          {
+            "name": {
+              "ar": "المكافأة",
+              "en": "Reward"
+            },
+            "description": {
+              "ar": "يزيد الصحة القصوى والإحصائية الهجومية الأساسية تدريجيًا مع تقدم المباراة.",
+              "en": "Gradually increases Max Health and primary offensive stat."
+            }
+          },
+          {
+            "name": {
+              "ar": "حرب العصابات",
+              "en": "Guerrilla"
+            },
+            "description": {
+              "ar": "يكسب ذهبًا وخبرة إضافية بشكل دوري دون مشاركة دخل الحلفاء من المينيون والوحوش.",
+              "en": "Generates additional Gold and EXP without sharing ally lane income."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "source_id": "1723",
+      "name_en": "Crimson Shadow - Howl",
+      "gold": 2080,
+      "level": 3,
+      "type": null,
+      "icon": "https://camp.honorofkings.com/social/game/BattleEquip/1723.png",
+      "description": "HP +1,200, MSPD +7.5%",
+      "passives": [],
+      "why": "الكتالوج الرسمي فيه 1723 (极影·奔狼) والمصدر العالمي ناقصه. الصف موجود في التطبيق بالفعل (crimson_shadow_howl) — الإدخال هنا بيمنع ظهوره في «معلّق في اللعبة» ومابيغيّرش بياناته.",
+      "row": {
+        "item_level": "advanced",
+        "category": [
+          {
+            "ar": "تجوال",
+            "en": "Roaming"
+          }
+        ],
+        "attributes": [
+          {
+            "name": {
+              "ar": "الصحة القصوى",
+              "en": "Max Health"
+            },
+            "value": "+1200"
+          },
+          {
+            "name": {
+              "ar": "سرعة الحركة",
+              "en": "Movement Speed"
+            },
+            "value": "+7.5%"
+          }
+        ],
+        "passives": [
+          {
+            "name": {
+              "ar": "هالة الرشاقة",
+              "en": "Agility Aura"
+            },
+            "description": {
+              "ar": "يمنح الحلفاء ضمن نطاق 800 سرعة هجوم إضافية وتقليلًا لوقت التهدئة وتجددًا للمانا.",
+              "en": "Grants nearby allies Attack Speed, Cooldown Reduction and Mana regeneration."
+            }
+          },
+          {
+            "name": {
+              "ar": "المكافأة",
+              "en": "Reward"
+            },
+            "description": {
+              "ar": "يزيد الصحة القصوى والإحصائية الهجومية الأساسية تدريجيًا مع تقدم المباراة.",
+              "en": "Gradually increases Max Health and primary offensive stat."
+            }
+          },
+          {
+            "name": {
+              "ar": "حرب العصابات",
+              "en": "Guerrilla"
+            },
+            "description": {
+              "ar": "يكسب ذهبًا وخبرة إضافية بشكل دوري دون مشاركة دخل الحلفاء من المينيون والوحوش.",
+              "en": "Generates additional Gold and EXP without sharing ally lane income."
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
