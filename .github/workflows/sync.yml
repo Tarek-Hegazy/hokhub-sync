@@ -84,6 +84,10 @@ jobs:
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           MODE="${{ github.event.inputs.mode }}"
+          # تحديث كامل لتفاصيل كل الأبطال يوم الاثنين (وفي السحب اليدوي الإجباري)،
+          # وباقي الأيام البصمة بتحكم: اللي ملخصه ما اتغيرش مش بيتسحب.
+          FULL_FLAG=""
+          if [ "$(date -u +%u)" = "1" ] || [ "$MODE" = "apply" ]; then FULL_FLAG="--full"; fi
           # التشغيل المجدول بيمشي بوضع auto: فحص الأول، والسحب بس لو فيه تغييرات.
           # الأزرار اليدوية في الأدمن فاضلة منفصلة (check / apply).
           if [ -z "$MODE" ]; then MODE=auto; fi
@@ -92,7 +96,7 @@ jobs:
             python sync/sync_hok_to_supabase.py --diff || exit 1
             if [ "$(python sync/check_has_changes.py camp --max-age-minutes 30)" = "true" ]; then
               echo "✅ فيه تغييرات — بنكمل سحب"
-              python sync/sync_hok_to_supabase.py || exit 1
+              python sync/sync_hok_to_supabase.py $FULL_FLAG || exit 1
               echo "applied=true" >> "$GITHUB_OUTPUT"
             else
               echo "✅ مفيش تغييرات — مفيش سحب"
@@ -107,7 +111,7 @@ jobs:
             if [ "${{ github.event.inputs.mode }}" = "check" ]; then
               python sync/sync_hok_to_supabase.py --diff && exit 0
             else
-              python sync/sync_hok_to_supabase.py && echo "applied=true" >> "$GITHUB_OUTPUT" && exit 0
+              python sync/sync_hok_to_supabase.py $FULL_FLAG && echo "applied=true" >> "$GITHUB_OUTPUT" && exit 0
             fi
             echo "المحاولة $attempt فشلت — استنى 45 ثانية"
             sleep 45
@@ -246,8 +250,19 @@ jobs:
       - name: Install sync dependencies
         run: pip install -r sync/requirements.txt
 
+      # السكنات والأكواد أسبوعية: الاثنين بس، أو أي تشغيل يدوي.
+      - name: هل النهارده يوم السكنات والأكواد؟
+        id: weekly
+        run: |
+          if [ "$(date -u +%u)" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # أكواد الاسترداد من Pocket Gamer → جدول redeem_codes
       - name: Sync redeem codes
+        if: steps.weekly.outputs.run == 'true'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -256,6 +271,7 @@ jobs:
 
       # سكنات الأبطال من فاندوم + الأسماء العربية من الموقع الرسمي → hero_skins
       - name: Sync hero skins
+        if: steps.weekly.outputs.run == 'true'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
