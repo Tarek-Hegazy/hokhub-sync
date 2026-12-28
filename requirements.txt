@@ -1,3 +1,0 @@
-hok-camp-api
-supabase
-python-dotenv
