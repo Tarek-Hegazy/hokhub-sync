@@ -3228,6 +3228,44 @@ def _log_fatal(exc: BaseException) -> None:
     sync.log_run(False, details, started_at, 0, 0)
 
 
+KIND_TYPES = {"items": "equipment", "arcana": "arcana", "spells": "spell"}
+
+
+def build_prune_candidates(details: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """قايمة «مرشحين للمسح» بشكل موحّد للشاشة.
+
+    الشكل: id / type / name / nameAr / reason / lastSeen (+ duplicateOf للتكرار).
+    مابيتحذفش حاجة هنا — دي قايمة عرض بس، والحذف في وضع prune بأمر صريح.
+    """
+    out: List[Dict[str, Any]] = []
+    for kind, entry in (details.get("stale") or {}).items():
+        for row in (entry or {}).get("candidateNames") or []:
+            out.append(
+                {
+                    "id": row["id"],
+                    "type": KIND_TYPES.get(kind, kind),
+                    "name": row.get("name") or row["id"],
+                    "nameAr": row.get("nameAr"),
+                    "reason": "missing_from_source",
+                    "lastSeen": row.get("lastSeen"),
+                }
+            )
+    for kind, entry in (details.get("duplicates") or {}).items():
+        for row in (entry or {}).get("found") or []:
+            out.append(
+                {
+                    "id": row["hidden"],
+                    "type": KIND_TYPES.get(kind, kind),
+                    "name": row.get("name") or row["hidden"],
+                    "nameAr": row.get("nameAr"),
+                    "reason": "duplicate",
+                    "lastSeen": None,
+                    "duplicateOf": row.get("kept"),
+                }
+            )
+    return out
+
+
 def _run_prune(sync, approved: List[str], args, details: Dict[str, Any], started_at: str) -> int:
     """وضع المسح: حذف الصفوف الموافق عليها بس، بأمر صريح لوحده.
 
@@ -3708,33 +3746,7 @@ def _run_sync() -> int:
     # مرشحين المسح: كل صف عندنا ومش في المصدر، بالاسم والسبب. بيتعرض على صاحب
     # البيانات، ومابيتحذفش غير في وضع prune بأمر صريح.
     # شكل موحّد للشاشة: id / type / name / nameAr / reason / lastSeen
-    kind_types = {"items": "equipment", "arcana": "arcana", "spells": "spell"}
-    candidates: List[Dict[str, Any]] = []
-    for kind, entry in (details.get("stale") or {}).items():
-        for row in (entry or {}).get("candidateNames") or []:
-            candidates.append(
-                {
-                    "id": row["id"],
-                    "type": kind_types.get(kind, kind),
-                    "name": row.get("name") or row["id"],
-                    "nameAr": row.get("nameAr"),
-                    "reason": "missing_from_source",
-                    "lastSeen": row.get("lastSeen"),
-                }
-            )
-    for kind, entry in (details.get("duplicates") or {}).items():
-        for row in (entry or {}).get("found") or []:
-            candidates.append(
-                {
-                    "id": row["hidden"],
-                    "type": kind_types.get(kind, kind),
-                    "name": row.get("name") or row["hidden"],
-                    "nameAr": row.get("nameAr"),
-                    "reason": "duplicate",
-                    "lastSeen": None,
-                    "duplicateOf": row.get("kept"),
-                }
-            )
+    candidates = build_prune_candidates(details)
     details["pruneCandidates"] = candidates
     if candidates:
         print(f"\n=== مرشحين للمسح (محتاجين موافقة قبل أي حذف) === {len(candidates)}")
