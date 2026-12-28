@@ -105,8 +105,8 @@ jobs:
             fi
             exit 0
           fi
-          # محاولتين: لو Camp أو الشبكة رجعوا خطأ مؤقت، السحب بيعيد لوحده.
-          for attempt in 1 2; do
+          # 3 محاولات: لو Camp أو الشبكة رجعوا خطأ مؤقت، السحب بيعيد لوحده.
+          for attempt in 1 2 3; do
             echo "محاولة $attempt"
             if [ "${{ github.event.inputs.mode }}" = "check" ]; then
               python sync/sync_hok_to_supabase.py --diff && exit 0
@@ -116,7 +116,7 @@ jobs:
             echo "المحاولة $attempt فشلت — استنى 45 ثانية"
             sleep 45
           done
-          echo "السحب فشل في المحاولتين"
+          echo "السحب فشل في الـ3 محاولات"
           exit 1
 
       # علاقات الأبطال بتتشغّل مع الأبطال، مش لوحدها: مصدر واحد، وبتتكتب ids.
