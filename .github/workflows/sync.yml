@@ -198,6 +198,8 @@ jobs:
       # فحص التطابق بعد السحب: أي صف مش مطابق للمصدر بيفشّل التشغيل، عشان
       # الداتا الغلط ما توصلش للتطبيق من غير ما حد ياخد باله.
       - name: Verify data against sources
+        # فحص بعد السحب — مالوش لازمة في وضع الفحص، وبيقرا المصادر تاني.
+        if: github.event.inputs.mode != 'check'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
