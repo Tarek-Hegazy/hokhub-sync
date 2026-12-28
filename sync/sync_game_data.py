@@ -3315,14 +3315,21 @@ def _run_sync() -> int:
         for entry in (details.get("sources") or {}).values()
         if isinstance(entry, dict)
     )
+    # البيلدات/الكومبوز: `builds`/`combos` بيعدّوا الصفوف اللي اتكتبت في الوضع
+    # العادي، لكن في وضع الفحص مفيش كتابة — فبنحسب المطلوب كتابته بس
+    # (المكتوب ناقص اللي من غير تغيير)، عشان الفحص مايقولش «فيه تغييرات» غلط.
     builds_result = details.get("heroBuilds") or {}
     builds_changed = 0
     if isinstance(builds_result, dict):
-        builds_changed = int(builds_result.get("builds") or 0) + int(builds_result.get("combos") or 0)
+        written = int(builds_result.get("builds") or 0) + int(builds_result.get("combos") or 0)
+        unchanged_rows = int(builds_result.get("unchanged") or 0)
+        builds_changed = max(written - unchanged_rows, 0)
+    # المواجهات: `updated` بيعدّ كل الأبطال (الأعمدة بتتكتب دايمًا)، والتغيير
+    # الحقيقي هو عدد العلاقات اللي اتغيرت.
     matchups_result = details.get("matchups") or {}
     matchups_changed = 0
     if isinstance(matchups_result, dict):
-        matchups_changed = int(matchups_result.get("updated") or 0) + int(
+        matchups_changed = int(matchups_result.get("changedEdges") or 0) + int(
             matchups_result.get("addedRelations") or 0
         )
     changed_rows = sources_changed + builds_changed + matchups_changed
