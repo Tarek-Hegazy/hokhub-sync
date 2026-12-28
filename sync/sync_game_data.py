@@ -1545,7 +1545,10 @@ class Sync:
                 )
 
             translations: Dict[Tuple[str, str, str], Optional[str]] = {}
-            if texts and self.translator.ready():
+            # وضع الفحص مايترجمش: الترجمة نداءات مزوّد (وبطء + انتظار 429)،
+            # والفحص محتاج يعرف «فيه تغييرات؟» بس. الترجمة بتحصل في وضع apply،
+            # والكاش في جدول translations بيخلي التشغيلات اللي بعده سريعة.
+            if texts and self.apply and self.translator.ready():
                 for (text, kind, table, row_id), arabic in zip(
                     texts, self.translator.translate_many(texts)
                 ):
@@ -1693,7 +1696,8 @@ class Sync:
                             )
                         )
             translated_map: Dict[Tuple[str, str, str], Optional[str]] = {}
-            if wanted and self.translator.ready():
+            # نفس السبب: الفحص مايترجمش، والترجمة في وضع apply بس.
+            if wanted and self.apply and self.translator.ready():
                 for (value, kind, table, row_id), arabic in zip(
                     wanted, self.translator.translate_many(wanted)
                 ):
