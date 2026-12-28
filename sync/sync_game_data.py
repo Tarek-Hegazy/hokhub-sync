@@ -1446,6 +1446,20 @@ class Sync:
             raise RuntimeError("حذف صف مسموح في وضع prune بس (بأمر صريح وقايمة موافق عليها)")
         self.client.table(table).delete().eq("id", row_id).execute()
 
+    def hide_row(self, table: str, row_id: str, reason: str) -> None:
+        """إخفاء صف (is_visible=false) — مفيش حذف خالص.
+
+        بعض الجداول (equipment/talents/spells) مالهاش عمود `hidden_reason`،
+        فلو الكتابة بالسبب فشلت بنكتب الإخفاء لوحده بدل ما نفشّل السحب كله.
+        """
+        if not self.apply:
+            return
+        try:
+            self.update_row(table, row_id, {"is_visible": False, "hidden_reason": reason})
+        except Exception as exc:  # noqa: BLE001 - العمود مش موجود في الجداول دي
+            print(f"⚠️ {table}: تعذر تسجيل سبب الإخفاء ({exc}) — الإخفاء بدون سبب")
+            self.update_row(table, row_id, {"is_visible": False})
+
     @staticmethod
     def names_by_id(rows: List[Dict[str, Any]]) -> Dict[str, str]:
         """id ← الاسم الإنجليزي، لتقرير مرشحين المسح (أسماء مش ids بس)."""
@@ -2306,7 +2320,7 @@ class Sync:
                 if dup["id"] in already_hidden:
                     continue
                 already_hidden.add(dup["id"])
-                self.update_row(table, dup["id"], {"is_visible": False, "hidden_reason": "duplicate"})
+                self.hide_row(table, dup["id"], "duplicate")
                 findings.append(
                     {
                         "kept": keep["id"],
