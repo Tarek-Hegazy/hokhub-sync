@@ -1,0 +1,56 @@
+# .github/workflows/patch-notes.yml
+#
+# باتش نوتس: بيتشغّل يدوي لما ينزل باتش. بيسحب المقال من CMS بتاع اللعبة
+# ويكتب `patch_changes` في Supabase (اللي التطبيق بيقراه)، وبيطلّع ملفات JSON
+# كـartifact — الملفات دي بتتحط في ريبو التطبيق (public/data/patch-notes) لأن
+# الموقع هو اللي بيقدّمها للمستخدم.
+name: Patch notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      content_id:
+        description: "content_id من فهرس الباتشات"
+        required: true
+      season:
+        description: "رقم الموسم (مثال: 17)"
+        required: true
+      season_name:
+        description: "اسم الموسم (مثال: Flow As One)"
+        required: true
+      date:
+        description: "تاريخ الباتش YYYY-MM-DD"
+        required: true
+      write_db:
+        description: "اكتب patch_changes في Supabase؟"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  patch-notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r sync/requirements.txt
+      - name: Parse patch notes
+        env:
+          SUPABASE_URL: ${{ github.event.inputs.write_db == 'true' && secrets.SUPABASE_URL || '' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ github.event.inputs.write_db == 'true' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
+        run: |
+          python sync/patch_notes.py \
+            --content-id "${{ github.event.inputs.content_id }}" \
+            --season "${{ github.event.inputs.season }}" \
+            --season-name "${{ github.event.inputs.season_name }}" \
+            --date "${{ github.event.inputs.date }}" \
+            --out-dir data/patch-notes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patch-notes
+          path: data/patch-notes
