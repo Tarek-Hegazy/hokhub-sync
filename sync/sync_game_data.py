@@ -1092,6 +1092,51 @@ def passive_signature(passives: Any) -> List[Tuple[str, str]]:
     return out
 
 
+def merge_passives(
+    current: Any, desired: Optional[List[Dict[str, Any]]]
+) -> Tuple[Optional[List[Dict[str, Any]]], List[str]]:
+    """باسيفات المصدر + أي باسيف موجود عندنا ومش في المصدر (مابيتشالش أبدًا).
+
+    بيرجّع (القايمة المدمجة، أسماء الباسيفات اللي موجودة عندنا بس) عشان تتسجل
+    كتحذير في تقرير التشغيل. العربي بيتحفظ لو الإنجليزي زي ما هو؛ ولو الإنجليزي
+    اتغير، العربي القديم بيتشال عشان يترجم من جديد.
+    """
+    if not desired:
+        return None, []
+    current_list = current if isinstance(current, list) else []
+    by_name: Dict[str, Dict[str, Any]] = {}
+    for entry in current_list:
+        if not isinstance(entry, dict):
+            continue
+        key = norm_name(localized_en(entry.get("name")))
+        if key:
+            by_name[key] = entry
+    merged: List[Dict[str, Any]] = []
+    seen: set = set()
+    for entry in desired:
+        key = norm_name(localized_en(entry.get("name")))
+        seen.add(key)
+        node = json.loads(json.dumps(entry, ensure_ascii=False))
+        existing = by_name.get(key) or {}
+        for field in ("name", "description"):
+            old_node = existing.get(field) if isinstance(existing.get(field), dict) else {}
+            new_node = node.get(field) if isinstance(node.get(field), dict) else None
+            if not new_node:
+                continue
+            if old_node.get("ar") and str(old_node.get("en") or "").strip() == str(
+                new_node.get("en") or ""
+            ).strip():
+                new_node["ar"] = old_node["ar"]
+        merged.append(node)
+    only_in_db: List[str] = []
+    for key, entry in by_name.items():
+        if key in seen:
+            continue
+        merged.append(entry)
+        only_in_db.append(localized_en(entry.get("name")) or key)
+    return merged, only_in_db
+
+
 def category_signature(category: Any) -> List[str]:
     """بصمة الفئة: أسماء الفئات بالإنجليزي مرتبة."""
     if not isinstance(category, list):
@@ -2317,6 +2362,7 @@ class Sync:
         attributes_fixed: List[Dict[str, Any]] = []
         price_fixed: List[Dict[str, Any]] = []
         passives_fixed: List[Dict[str, Any]] = []
+        kept_only_in_db: List[Dict[str, Any]] = []
         description_fixed: List[Dict[str, Any]] = []
         category_fixed: List[Dict[str, Any]] = []
         plan = build_match_plan(source_rows, db_rows, by_source_id, by_name)
@@ -2393,7 +2439,9 @@ class Sync:
             # مطابقة والنص المخزّن قديم (كتب مرة واحدة زمان وساب قيمة أقدم)،
             # فالتخطي بالبصمة لوحدها بيسيب الغلط للأبد.
             desired_category = pick_category(source, category_map)
-            parsed_passives = parse_passives(source["passives"])
+            parsed_passives, passives_only_in_db = merge_passives(
+                row.get("passives"), parse_passives(source["passives"])
+            )
             desired_description = (source["description"] or "").strip()
             category_wrong = bool(desired_category) and category_signature(
                 [desired_category]
@@ -2401,6 +2449,8 @@ class Sync:
             passives_wrong = bool(parsed_passives) and passive_signature(
                 parsed_passives
             ) != passive_signature(row.get("passives"))
+            for name_only in passives_only_in_db:
+                kept_only_in_db.append({"id": row["id"], "passive": name_only})
             description_wrong = bool(desired_description) and desired_description != str(
                 row.get("source_description") or ""
             ).strip()
@@ -2552,6 +2602,7 @@ class Sync:
             "attributesFixed": attributes_fixed,
             "priceFixed": price_fixed,
             "passivesFixed": passives_fixed,
+            "passivesKeptOnlyInDb": kept_only_in_db,
             "descriptionFixed": description_fixed,
             "categoryFixed": category_fixed,
             "descriptions": descriptions,
