@@ -1133,21 +1133,68 @@ HOKSTATS_LIST_URL = "https://hokstats.gg/heroes/"
 HOKSTATS_HERO_URL = "https://hokstats.gg/heroes/{}/"
 
 
+HOKSTATS_CONCURRENCY = int(os.environ.get("HOKSTATS_CONCURRENCY", "8"))
+
+
+def _fetch_page(url: str) -> Tuple[Optional[str], Optional[str]]:
+    """(الصفحة، نص الخطأ) — عشان الـpool يعرف يفرّق بين 404 و429."""
+    try:
+        return http_get(url), None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _is_throttle(error: Optional[str]) -> bool:
+    text = (error or "").lower()
+    return "429" in text or "too many requests" in text or "rate limit" in text
+
+
 def fetch_hokstats_builds() -> Dict[str, Any]:
     """بيلدات hokstats لكل بطل: {slug: {"name": ..., "builds": [...]}}.
 
     hokstats بينشر بيلدات مرتّبة بالاستراتيجية (Full AD lethality، Tanky teamfight)
     مع المركز، وكل بيلد قايمة معدات مرتّبة بأرقام هي نفسها source_id عندنا.
+
+    الصفحات بتتسحب بالتوازي (HOKSTATS_CONCURRENCY، افتراضي 8). لو ظهر rate
+    limit على أي صفحة، اللي فشل بيتعاد على 2 بالتوازي — الدقة زي ما هي،
+    السرعة بس.
     """
     listing = http_get(HOKSTATS_LIST_URL)
     slugs = sorted(set(re.findall(r'href="/heroes/([a-z0-9-]+)/"', listing)))
     if len(slugs) < 80:
         raise RuntimeError(f"فهرس hokstats مش متوقع ({len(slugs)} بطل) — اتوقف قبل الكتابة")
+
+    fetched: Dict[str, str] = {}
+    errors: Dict[str, str] = {}
+
+    def pull(subset: List[str], workers: int) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = {
+                slug: pool.submit(_fetch_page, HOKSTATS_HERO_URL.format(slug)) for slug in subset
+            }
+            for slug, future in futures.items():
+                raw, error = future.result()
+                if raw is not None:
+                    fetched[slug] = raw
+                    errors.pop(slug, None)
+                else:
+                    errors[slug] = error or ""
+
+    pull(slugs, HOKSTATS_CONCURRENCY)
+    throttled = [slug for slug, error in errors.items() if _is_throttle(error)]
+    if throttled:
+        print(
+            f"⚠️ hokstats رجّع rate limit على {len(throttled)} صفحة — "
+            "بنتعاد على 2 بالتوازي بدل 8"
+        )
+        pull(throttled, 2)
+
     pages: Dict[str, Any] = {}
     for slug in slugs:
-        try:
-            raw = http_get(HOKSTATS_HERO_URL.format(slug))
-        except Exception:  # noqa: BLE001 - بطل واحد مش موجود مش يفشّل السحب
+        raw = fetched.get(slug)
+        if raw is None:  # بطل واحد مش موجود مش يفشّل السحب
             continue
         title = re.search(r"<h1[^>]*>(.*?)</h1>", raw, re.S)
         name = html_module.unescape(re.sub(r"<[^>]+>", "", title.group(1))).strip() if title else ""
@@ -1294,6 +1341,7 @@ class Sync:
         self.builds_limit = 0
         self.builds_offset = 0
         self.only_missing = False
+        self.skip_builds = False
         # رقم صف التشغيل في sync_runs — بيتفتح في الأول وبيتختم في الآخر،
         # عشان الشاشة تعرض تقدّم حقيقي وتلاقي رقم التشغيل على GitHub.
         self.run_id: Optional[int] = None
@@ -1500,6 +1548,28 @@ class Sync:
         heroes_with_spell = 0
         translated = 0
 
+        # صفحات hub-game بتتسحب بالتوازي الأول (شبكة بس)، والتحليل والكتابة
+        # بيفضلوا بالترتيب زي ما هما — نفس النتيجة، وقت أقل.
+        prefetched: Dict[str, Any] = {}
+        prefetch_targets = [
+            (str(h["id"]), (h.get("name") or {}).get("en") or "", slug_map.get(str(h["id"])))
+            for h in heroes
+            if (h.get("name") or {}).get("en") and slug_map.get(str(h["id"]))
+        ]
+        if prefetch_targets:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=max(1, HOKSTATS_CONCURRENCY)) as pool:
+                futures = {
+                    hero_id: pool.submit(fetch_hubgame_hero, name_en, slug)
+                    for hero_id, name_en, slug in prefetch_targets
+                }
+                for hero_id, future in futures.items():
+                    try:
+                        prefetched[hero_id] = future.result()
+                    except Exception as exc:  # noqa: BLE001
+                        prefetched[hero_id] = {"error": str(exc)}
+
         for hero in heroes:
             hero_id = str(hero["id"])
             name_en = (hero.get("name") or {}).get("en") or ""
@@ -1509,7 +1579,7 @@ class Sync:
             if not slug:
                 missing_heroes.append(f"{name_en} (مش في فهرس hub-game)")
                 continue
-            page = fetch_hubgame_hero(name_en, slug)
+            page = prefetched.get(hero_id) or fetch_hubgame_hero(name_en, slug)
             if not page or page.get("error"):
                 missing_heroes.append(f"{name_en} ({page.get('error') if page else 'no page'})")
                 continue
@@ -2954,6 +3024,11 @@ def _run_sync() -> int:
     parser.add_argument("--builds-only", action="store_true", help="بيلدات وكومبوز الأبطال بس")
     parser.add_argument("--only-missing", action="store_true", help="الأبطال اللي لسه مالهومش صفوف بس")
     parser.add_argument(
+        "--skip-builds",
+        action="store_true",
+        help="من غير بيلدات وكومبوز الأبطال (بتتشغّل أسبوعيًا مع التحديث الكامل)",
+    )
+    parser.add_argument(
         "--translate-only",
         action="store_true",
         help="ترجمة الصفوف اللي لسه إنجليزي بس، من غير سحب من أي مصدر",
@@ -2981,6 +3056,7 @@ def _run_sync() -> int:
     sync.builds_limit = args.builds_limit
     sync.builds_offset = args.builds_offset
     sync.only_missing = args.only_missing
+    sync.skip_builds = args.skip_builds
     status = 0
     details: Dict[str, Any] = {"mode": "apply" if apply else "check", "sources": {}}
     # صف «جاري» بيتفتح في وضع السحب بس (الفحص مايكتبش صفوف مؤقتة).
@@ -3217,7 +3293,7 @@ def _run_sync() -> int:
 
     # بيلدات وكومبوز وتعويذات الأبطال — من hub-game، ids وتترجم زي الباقي.
     try:
-        if args.matchups_only or args.translate_only:
+        if args.matchups_only or args.translate_only or args.skip_builds:
             raise _SkipMatchups()
         sync.progress("بيلدات وكومبوز الأبطال")
         hokstats = sync.sync_hero_builds_hokstats()
