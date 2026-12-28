@@ -60,7 +60,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from translate import Translator, set_in, walk_missing, western_digits
+from translate import Translator, set_in, source_hash, walk_missing, western_digits
 
 from supabase import create_client
 import hero_matchups
@@ -1952,6 +1952,19 @@ class Sync:
         """
         if not self.translator.ready():
             return {"ready": False, "translated": 0, "needsTranslation": 0, "failures": []}
+        # نجمع هاشات كل النصوص المطلوبة ونجيب ترجماتها في استعلام واحد —
+        # بدل استعلام لكل نص (كانت مئات الاستعلامات في التشغيل).
+        wanted_hashes: List[str] = []
+        for row in rows:
+            for column in columns:
+                value = row.get(column)
+                if value is None:
+                    continue
+                for _path, english in walk_missing(value):
+                    wanted_hashes.append(source_hash(english))
+        if wanted_hashes:
+            self.translator.prefetch(wanted_hashes)
+
         translated: List[Dict[str, str]] = []
         needs = 0
         for row in rows:
