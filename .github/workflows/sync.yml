@@ -22,7 +22,8 @@ on:
   # مفيش trigger على الدمج: أول تشغيل بعد الدمج بيبقى يدوي (workflow_dispatch)
   # للتحقق، وبعدها الجدول بياخد شغله لوحده.
   #
-  # كرون واحد بس: الاثنين 04:23 UTC = 06:23 القاهرة، أسبوعي.
+  # كرون واحد بس: يومي 23:00 UTC = 01:00 القاهرة، والفحص بيسبق السحب في نفس
+# التشغيل (مفيش كتابة لو مفيش تغييرات)، والترجمة بتتم جوه نفس التشغيل.
   # مفيش تشغيل يومي — أي كلام عن «كل يوم 05:23» أو «07:23 القاهرة» قديم ومتشالش.
   #
   # ليه أسبوعي؟ الباتشات بتنزل كل 2-3 أسابيع، والسحب بيكلّم ~120 بطل و~150 صف
@@ -32,7 +33,8 @@ on:
   # الدقيقة 23 مش :00 ولا :30 بقصد: الساعة 04:00 أكتر دقيقة مشغولة في كرون
   # جيتهاب، والتشغيل المجدول فيها بيتأخر أو بيتشال. 23 دقيقة بره الزحمة.
   schedule:
-    - cron: "23 4 * * 1"
+    # يومي: 23:00 UTC = 01:00 القاهرة (الصيف بيبقى 02:00 لأن مصر بتستخدم التوقيت الصيفي).
+    - cron: "0 23 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -80,6 +82,22 @@ jobs:
           SYNC_TRIGGER: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.mode == 'check' && 'check' || 'force-now') || 'schedule' }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          MODE="${{ github.event.inputs.mode }}"
+          # التشغيل المجدول بيمشي بوضع auto: فحص الأول، والسحب بس لو فيه تغييرات.
+          # الأزرار اليدوية في الأدمن فاضلة منفصلة (check / apply).
+          if [ -z "$MODE" ]; then MODE=auto; fi
+          if [ "$MODE" = "auto" ]; then
+            echo "🔎 فحص التغييرات الأول"
+            python sync/sync_hok_to_supabase.py --diff || exit 1
+            if [ "$(python sync/check_has_changes.py camp --max-age-minutes 30)" = "true" ]; then
+              echo "✅ فيه تغييرات — بنكمل سحب"
+              python sync/sync_hok_to_supabase.py || exit 1
+            else
+              echo "✅ مفيش تغييرات — مفيش سحب"
+              exit 0
+            fi
+            exit 0
+          fi
           # محاولتين: لو Camp أو الشبكة رجعوا خطأ مؤقت، السحب بيعيد لوحده.
           for attempt in 1 2; do
             echo "محاولة $attempt"
@@ -142,10 +160,21 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SYNC_TRIGGER: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.mode == 'check' && 'check' || 'force-now') || 'schedule' }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "translate" ]; then
+          MODE="${{ github.event.inputs.mode }}"
+          if [ -z "$MODE" ]; then MODE=auto; fi
+          if [ "$MODE" = "translate" ]; then
             python sync/sync_game_data.py --translate-only
-          elif [ "${{ github.event.inputs.mode }}" = "check" ]; then
+          elif [ "$MODE" = "check" ]; then
             python sync/sync_game_data.py --check --skip-matchups
+          elif [ "$MODE" = "auto" ]; then
+            # فحص بدون أي كتابة، وبعدها السحب بس لو فيه فرق فعلي.
+            python sync/sync_game_data.py --check --skip-matchups || exit 1
+            if [ "$(python sync/check_has_changes.py game_data --max-age-minutes 30)" = "true" ]; then
+              echo "✅ فيه تغييرات — بنكمل سحب"
+              python sync/sync_game_data.py --skip-matchups
+            else
+              echo "✅ مفيش تغييرات — مفيش سحب"
+            fi
           else
             python sync/sync_game_data.py --skip-matchups
           fi
