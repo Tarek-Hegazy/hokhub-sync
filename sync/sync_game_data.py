@@ -2989,7 +2989,12 @@ class Sync:
 
     def progress(self, step: str, **extra: Any) -> None:
         """بيحدّث خطوة التشغيل الحالية — للعرض بس، وفشله مايوقفش حاجة."""
-        print(f"… {step}")
+        # الوقت المنقضي مع كل خطوة: بيخلي اللوج يقولنا فين بيتحرق الوقت.
+        try:
+            elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(self.started_at)).total_seconds()
+        except Exception:  # noqa: BLE001
+            elapsed = 0.0
+        print(f"… {step} (+{elapsed:.0f}s)")
         if not self.run_id:
             return
         payload: Dict[str, Any] = {"running": True, "progress": {"step": step}}
