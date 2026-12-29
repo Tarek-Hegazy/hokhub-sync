@@ -1143,6 +1143,20 @@ def merge_passives(
     return merged, only_in_db
 
 
+def passives_missing_arabic(passives: Any) -> bool:
+    """فيه باسيف إنجليزي لسه من غير عربي؟ (بيتحكم في ظهور الصف الجديد)."""
+    if not isinstance(passives, list):
+        return False
+    for entry in passives:
+        if not isinstance(entry, dict):
+            continue
+        for field in ("name", "description"):
+            node = entry.get(field)
+            if isinstance(node, dict) and str(node.get("en") or "").strip() and not str(node.get("ar") or "").strip():
+                return True
+    return False
+
+
 def category_signature(category: Any) -> List[str]:
     """بصمة الفئة: أسماء الفئات بالإنجليزي مرتبة."""
     if not isinstance(category, list):
@@ -2524,10 +2538,10 @@ class Sync:
                         or [],
                         "passives": parse_passives(source["passives"]),
                         "source_description": (source["description"] or "").strip() or None,
-                        # الصف بيظهر أول ما يبقى له اسم عربي. لو القاموس
-                        # مغطّاش الاسم، بيدخل مخفي وبيتسجل في needsTranslation
-                        # لحد ما الترجمة تتضاف — مفيش صف بيتعرض بالإنجليزي.
-                        "is_visible": True,
+                        # الصف الجديد بيظهر بس لما يبقى عربي كامل: اسم عربي
+                        # وباسيفات عربية. لو الترجمة لسه ماجتش، بيدخل مخفي
+                        # وبيتسجل في needsTranslation — مفيش صف بيتعرض إنجليزي.
+                        "is_visible": bool(arabic) and not passives_missing_arabic(parse_passives(source["passives"])),
                         "source_id": source["source_id"],
                         "source_synced_at": self.now,
                         "source_hash": source_hash,
