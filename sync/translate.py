@@ -39,6 +39,8 @@ DEFAULT_MODEL = os.environ.get("TRANSLATE_MODEL", "gemini-3.5-flash-lite")
 # 4 محاولات لكل نداء، بفاصل 4 ثم 12 ثم 36 ثانية. النص اللي فشل بعد كده بيفضل
 # في الطابور، والتشغيل اللي بعده (كل 10 دقايق جوه ساعة السماح) بيحاول تاني.
 RETRY_WAITS = (4, 12, 36)
+# بعد كام فشل متتالي نوقف النداءات خالص (قاطع الدائرة).
+CIRCUIT_TRIP_AFTER = 5
 
 
 def source_hash(text: str) -> str:
@@ -100,6 +102,11 @@ class Translator:
         self.api_calls = 0
         self.cache_hits = 0
         self.failures: List[Dict[str, str]] = []
+        # قاطع الدائرة: لو المزوّد رجّع فشل متكرر (429/5xx/شبكة) بنوقف النداءات
+        # لباقي التشغيل بدل ما نستنى مهلة إعادة المحاولة لكل نص — ده اللي كان
+        # بيخلي التشغيل يعلّق دقايق طويلة وقت ما الحصة تخلص.
+        self.consecutive_failures = 0
+        self.tripped = False
 
     # -- المفتاح -----------------------------------------------------------
     def key(self) -> Optional[str]:
@@ -423,6 +430,11 @@ class Translator:
                 self.failures.append({"table": table, "row": row, "field": field, "reason": "no_key"})
             return results
         for start in range(0, len(pending), 12):
+            if self.tripped:
+                for index in pending[start:]:
+                    _text, field, table, row = items[index]
+                    self.failures.append({"table": table, "row": row, "field": field, "reason": "provider_tripped"})
+                break
             chunk = pending[start : start + 12]
             texts = [items[i][0].strip() for i in chunk]
             arabic_list, error = self._with_retries(
@@ -430,10 +442,15 @@ class Translator:
                 texts,
             )
             if arabic_list is None:
+                self.consecutive_failures += 1
+                if self.consecutive_failures >= CIRCUIT_TRIP_AFTER:
+                    self.tripped = True
+                    print(f"⚠️ الترجمة: المزوّد فشل {self.consecutive_failures} مرات ورا بعض — وقفنا النداءات لباقي التشغيل")
                 for index in chunk:
                     _text, field, table, row = items[index]
                     self.failures.append({"table": table, "row": row, "field": field, "reason": f"provider: {error}"})
                 continue
+            self.consecutive_failures = 0
             batch: List[Dict[str, Any]] = []
             for index, arabic in zip(chunk, arabic_list):
                 text, field, table, row = items[index]

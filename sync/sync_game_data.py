@@ -1127,6 +1127,12 @@ def merge_passives(
                 new_node.get("en") or ""
             ).strip():
                 new_node["ar"] = old_node["ar"]
+            elif old_node.get("ar") and not new_node.get("ar"):
+                # الإنجليزي اتغير والترجمة الجديدة لسه ماجتش: العربي القديم
+                # بيفضل مكانه — ممنوع يتكتب إنجليزي مكان عربي موجود. أول ما
+                # الترجمة تنجح بتستبدله.
+                new_node["ar"] = old_node["ar"]
+                new_node["ar_stale"] = True
         merged.append(node)
     only_in_db: List[str] = []
     for key, entry in by_name.items():
