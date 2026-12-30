@@ -441,7 +441,30 @@ def fetch_hubgame_items() -> List[Dict[str, Any]]:
         print(f"⚠️ hub-game رجّع {len(rows)} معدة — أقل من المتوقع، شكل الصفحة اتغيّر؟")
         SOURCE_FAILURES.append(f"hub-game items: {len(rows)} rows only")
         return []
+    # نص المهارة/الباسيف مش في الصفحة الظاهرة — موجود في حمولة JSON جوه الصفحة
+    # نفسها. بنقراه احتياطي للحقول الفاضية بس (المصدر الأساسي يفضل هو الأول).
+    skills = hubgame_skill_texts(html_text)
+    for row in rows:
+        skill = skills.get(norm_name(row["name_en"]))
+        if skill:
+            row["passive_text"] = skill
     return rows
+
+
+def hubgame_skill_texts(html_text: str) -> Dict[str, str]:
+    """اسم المعدة ← نص المهارة/الباسيف من حمولة JSON جوه صفحة hub-game."""
+    payload = html_text.replace('\\"', '"').replace('\\\\', '\\')
+    pattern = re.compile(
+        r'\{"id":\d+,"name":"((?:[^"\\]|\\.)*)","icon":"[^"]*","price":\d+,"statsText":"(?:[^"\\]|\\.)*","passive":"((?:[^"\\]|\\.)*)","active":"((?:[^"\\]|\\.)*)"'
+    )
+    out: Dict[str, str] = {}
+    for match in pattern.finditer(payload):
+        name, passive, active = match.group(1), match.group(2), match.group(3)
+        text = (active or "").strip() or (passive or "").strip()
+        if not name or not text:
+            continue
+        out[norm_name(name)] = text
+    return out
 
 
 def fetch_official_item_catalog() -> List[Dict[str, Any]]:
