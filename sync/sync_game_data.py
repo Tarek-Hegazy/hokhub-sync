@@ -1947,11 +1947,14 @@ class Sync:
         return datetime.now(timezone.utc) - stamp >= timedelta(minutes=TRANSLATION_GRACE_MINUTES)
 
     def visibility(self, has_content: bool, missing: bool, since: Optional[str]) -> Tuple[bool, Optional[str]]:
-        """(is_visible، hidden_reason) — الإخفاء بسبب الترجمة ساعة واحدة بس."""
+        """ظهور الصف: مفيش إخفاء بسبب الترجمة خلاص.
+
+        الصف اللي ملوش ترجمة بيظهر إنجليزي زي ما هو، وبيتسجل في
+        `needs_translation` عشان يبان في شاشة «مشكلات الترجمة» في الأدمن.
+        الإخفاء الوحيد الباقي: صف مالوش محتوى أصلًا.
+        """
         if not has_content:
             return False, "no_content"
-        if missing and not self.grace_over(since):
-            return False, "translation"
         return True, None
 
     # -- مواجهات الأبطال ---------------------------------------------------
@@ -2563,10 +2566,10 @@ class Sync:
                         or [],
                         "passives": parse_passives(source["passives"]),
                         "source_description": (source["description"] or "").strip() or None,
-                        # الصف الجديد بيظهر بس لما يبقى عربي كامل: اسم عربي
-                        # وباسيفات عربية. لو الترجمة لسه ماجتش، بيدخل مخفي
-                        # وبيتسجل في needsTranslation — مفيش صف بيتعرض إنجليزي.
-                        "is_visible": bool(arabic) and not passives_missing_arabic(parse_passives(source["passives"])),
+                        # الصف الجديد بيظهر على طول. الترجمة اللي لسه ماجتش
+                        # بتتسجل في needs_translation — مفيش إخفاء بسبب الترجمة.
+                        "is_visible": True,
+                        "needs_translation": bool(not arabic) or passives_missing_arabic(parse_passives(source["passives"])),
                         "source_id": source["source_id"],
                         "source_synced_at": self.now,
                         "source_hash": source_hash,
@@ -2733,6 +2736,18 @@ class Sync:
                     }
                 )
 
+            # علامة «محتاج ترجمة» لشاشة الأدمن: أي نص لسه إنجليزي في الصف.
+            final_name = changes.get("name") or row.get("name") or {}
+            final_passives = parsed_passives if parsed_passives else (row.get("passives") or [])
+            final_sd = changes.get("short_description")
+            if final_sd is None:
+                final_sd = row.get("short_description")
+            sd_text = final_sd.get("ar") if isinstance(final_sd, dict) else final_sd
+            changes["needs_translation"] = bool(
+                not (final_name.get("ar") if isinstance(final_name, dict) else "")
+                or passives_missing_arabic(final_passives)
+                or (isinstance(sd_text, str) and sd_text.strip() and not re.search(r"[\u0600-\u06FF]", sd_text))
+            )
             updates.append({"id": row["id"], "changes": changes})
 
         for entry in updates:
@@ -3547,18 +3562,16 @@ def _run_sync() -> int:
                 since = row.get("untranslated_since")
                 # بنكتب بس اللي اتغير فعلًا: تشغيل ترجمة مافيهوش نص جديد لازم
                 # يبقى صفر كتابة، وإلا `updated_at` بيتهز في 1115 صف كل مرة.
+                # مفيش إخفاء بسبب الترجمة: بنسجل بس إن الصف محتاج ترجمة.
                 if still:
-                    if row.get("is_visible") is not True and reason is None:
-                        patch["hidden_reason"] = "translation"
                     if not since:
                         patch["untranslated_since"] = datetime.now(timezone.utc).isoformat()
                 else:
-                    if row.get("is_visible") is not True and reason in (None, "translation"):
-                        patch["is_visible"] = True
-                        if reason:
-                            patch["hidden_reason"] = None
                     if since:
                         patch["untranslated_since"] = None
+                    if reason == "translation":
+                        patch["hidden_reason"] = None
+                        patch["is_visible"] = True
                 if patch:
                     sync.update_row(table, row["id"], patch)
                     fixed += 1
