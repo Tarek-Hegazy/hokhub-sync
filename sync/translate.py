@@ -41,6 +41,10 @@ DEFAULT_MODEL = os.environ.get("TRANSLATE_MODEL", "gemini-3.5-flash-lite")
 RETRY_WAITS = (4, 12, 36)
 # بعد كام فشل متتالي نوقف النداءات خالص (قاطع الدائرة).
 CIRCUIT_TRIP_AFTER = 5
+# سلسلة المزوّدين: الأساسي (gemini/google) وبعده الاحتياطي. MyMemory مجاني
+# ومابيحتاج مفتاح، فبيشتغل لما الأساسي يفشل (حصة/تعطّل/شبكة).
+FALLBACK_PROVIDER = "mymemory"
+MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 
 
 def source_hash(text: str) -> str:
@@ -393,6 +397,33 @@ class Translator:
                 continue
         return out
 
+    def _call_mymemory(self, text: str) -> str:
+        """ترجمة نص واحد عبر MyMemory (بدون مفتاح) — احتياطي لما المزوّد يفشل."""
+        from urllib.parse import quote
+
+        url = f"{MYMEMORY_URL}?q={quote(text[:480])}&langpair=en%7Car"
+        request = Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        with urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+        status = payload.get("responseStatus")
+        if status not in (200, "200"):
+            raise RuntimeError(f"mymemory status {status}")
+        translated = str((payload.get("responseData") or {}).get("translatedText") or "").strip()
+        if not translated or translated.upper() == text.upper():
+            raise RuntimeError("mymemory empty")
+        return translated
+
+    def _fallback_many(self, texts: List[str]) -> List[Optional[str]]:
+        """محاولة الترجمة عبر الاحتياطي لكل نص — الفشل بيرجع None مش استثناء."""
+        out: List[Optional[str]] = []
+        for text in texts:
+            try:
+                value, _error = self._with_retries(self._call_mymemory, text)
+                out.append(value)
+            except Exception:  # noqa: BLE001 - الاحتياطي مش حرج
+                out.append(None)
+        return out
+
     def translate_many(self, items: List[Tuple[str, str, str, str]]) -> List[Optional[str]]:
         """[(نص، حقل، جدول، صف)] ← عربي أو None لكل واحد، بكاش وفحص زي translate."""
         results: List[Optional[str]] = [None] * len(items)
@@ -430,29 +461,36 @@ class Translator:
                 self.failures.append({"table": table, "row": row, "field": field, "reason": "no_key"})
             return results
         for start in range(0, len(pending), 12):
-            if self.tripped:
-                for index in pending[start:]:
-                    _text, field, table, row = items[index]
-                    self.failures.append({"table": table, "row": row, "field": field, "reason": "provider_tripped"})
-                break
             chunk = pending[start : start + 12]
             texts = [items[i][0].strip() for i in chunk]
-            arabic_list, error = self._with_retries(
-                self._call_gemini_many if self.provider == "gemini" else self._call_google_many,
-                texts,
-            )
+            arabic_list: Optional[List[Optional[str]]] = None
+            error: Optional[str] = None
+            if not self.tripped:
+                arabic_list, error = self._with_retries(
+                    self._call_gemini_many if self.provider == "gemini" else self._call_google_many,
+                    texts,
+                )
+                if arabic_list is not None:
+                    self.consecutive_failures = 0
+                else:
+                    self.consecutive_failures += 1
+                    if self.consecutive_failures >= CIRCUIT_TRIP_AFTER:
+                        self.tripped = True
+                        print(f"⚠️ الترجمة: {self.provider} فشل {self.consecutive_failures} مرات ورا بعض — بنكمّل بالمترجم الاحتياطي ({FALLBACK_PROVIDER})")
             if arabic_list is None:
-                self.consecutive_failures += 1
-                if self.consecutive_failures >= CIRCUIT_TRIP_AFTER:
-                    self.tripped = True
-                    print(f"⚠️ الترجمة: المزوّد فشل {self.consecutive_failures} مرات ورا بعض — وقفنا النداءات لباقي التشغيل")
-                for index in chunk:
-                    _text, field, table, row = items[index]
-                    self.failures.append({"table": table, "row": row, "field": field, "reason": f"provider: {error}"})
-                continue
-            self.consecutive_failures = 0
+                # المزوّد الأساسي فشل: الاحتياطي بيحاول قبل ما نسجّل فشل.
+                arabic_list = self._fallback_many(texts)
+                providers = [FALLBACK_PROVIDER if value else self.provider for value in arabic_list]
+                if not any(arabic_list):
+                    for index in chunk:
+                        _text, field, table, row = items[index]
+                        self.failures.append({"table": table, "row": row, "field": field, "reason": f"provider: {error or 'unavailable'}"})
+                    continue
+            else:
+                providers = [self.provider] * len(chunk)
             batch: List[Dict[str, Any]] = []
-            for index, arabic in zip(chunk, arabic_list):
+            for position, index in enumerate(chunk):
+                arabic = arabic_list[position] if position < len(arabic_list) else None
                 text, field, table, row = items[index]
                 english = text.strip()
                 arabic = western_digits(arabic or "")
@@ -468,7 +506,7 @@ class Translator:
                         "source_hash": hashes[index],
                         "source_text": english,
                         "arabic": arabic,
-                        "provider": self.provider,
+                        "provider": providers[position],
                         "field": field,
                         "table_name": table,
                         "row_id": row,
