@@ -403,7 +403,10 @@ class Translator:
         from urllib.request import Request, urlopen
 
         url = f"{MYMEMORY_URL}?q={quote(text[:480])}&langpair=en%7Car"
-        request = Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        request = Request(
+            url,
+            headers={"User-Agent": "HokHub-Sync/1.0 (+https://github.com/Tarek-Hegazy/hokhub-sync)", "Accept": "application/json"},
+        )
         with urlopen(request, timeout=20) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
         status = payload.get("responseStatus")
