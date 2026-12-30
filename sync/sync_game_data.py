@@ -1064,13 +1064,17 @@ def icon_key(url: Optional[str]) -> Optional[str]:
 
 
 def merge_localized(
-    current: Any, english: Optional[str], drop_stale_arabic: bool = True
+    current: Any,
+    english: Optional[str],
+    drop_stale_arabic: bool = True,
+    keep_arabic: bool = False,
 ) -> Optional[Dict[str, str]]:
     """النص الإنجليزي بيتحدّث لو المصدر قال حاجة مختلفة (مش بس لو فاضي).
 
-    لو الإنجليزي اتغيّر، العربي القديم بيتشال معاه عشان يترجم من جديد في نفس
-    التشغيل — ترجمة قديمة لنص تاني أسوأ من إنجليزي مؤقت. الأسماء بتستدعي
-    الدالة بـ`drop_stale_arabic=False` عشان الاسم العربي المعدّل بإيد يفضل.
+    لو الإنجليزي اتغيّر: العربي القديم بيتشال عشان يترجم من جديد — **إلا** لو
+    الترجمة القديمة يدوية (`keep_arabic=True`)، ساعتها العربي بيفضل مكانه
+    وبيتعلم `ar_stale` عشان يبان في شاشة مشكلات الترجمة بدل ما يتمسح.
+    الأسماء بتستدعي الدالة بـ`drop_stale_arabic=False` عشان الاسم العربي يفضل.
     """
     if not english or not english.strip():
         return None
@@ -1082,7 +1086,10 @@ def merge_localized(
         merged = dict(current)
         merged["en"] = english
         if drop_stale_arabic and old_en:
-            merged.pop("ar", None)
+            if keep_arabic and merged.get("ar"):
+                merged["ar_stale"] = True
+            else:
+                merged.pop("ar", None)
         return merged
     if current is None:
         return {"en": english}
@@ -1488,6 +1495,21 @@ class Sync:
         if not self.apply or not self.allow_delete:
             raise RuntimeError("حذف صف مسموح في وضع prune بس (بأمر صريح وقايمة موافق عليها)")
         self.client.table(table).delete().eq("id", row_id).execute()
+
+    def human_translation_texts(self) -> set:
+        """نصوص إنجليزية ترجمتها مسجلة يدوي (provider=human) — ممنوع تتبدل آليًا."""
+        try:
+            rows = (
+                self.client.table("translations")
+                .select("source_text")
+                .eq("provider", "human")
+                .execute()
+                .data
+                or []
+            )
+            return {str(r.get("source_text") or "").strip() for r in rows if r.get("source_text")}
+        except Exception:  # noqa: BLE001 - الكاش مش حرج
+            return set()
 
     def hide_row(self, table: str, row_id: str, reason: str) -> None:
         """إخفاء صف (is_visible=false) — مفيش حذف خالص.
@@ -2914,7 +2936,12 @@ class Sync:
                 changes["max_level"] = source["level"]
             if quantity_wrong:
                 changes["quantity"] = 10
-            benefits_patch = merge_localized(row.get("benefits"), source["stat"])
+            benefits_patch = merge_localized(
+                row.get("benefits"),
+                source["stat"],
+                keep_arabic=str(((row.get("benefits") or {}) or {}).get("en") or "").strip()
+                in self.human_translation_texts(),
+            )
             if benefits_patch:
                 changes["benefits"] = benefits_patch
             updates.append({"id": row["id"], "changes": changes})
@@ -3095,7 +3122,12 @@ class Sync:
                 elif str(current_value or "") == str(desired):
                     continue
                 changes[key] = desired
-            description_patch = merge_localized(row.get("description"), source["description"])
+            description_patch = merge_localized(
+                row.get("description"),
+                source["description"],
+                keep_arabic=str(((row.get("description") or {}) or {}).get("en") or "").strip()
+                in self.human_translation_texts(),
+            )
             if description_patch:
                 changes["description"] = description_patch
             updates.append({"id": row["id"], "changes": changes})
