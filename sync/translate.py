@@ -400,6 +400,7 @@ class Translator:
     def _call_mymemory(self, text: str) -> str:
         """ترجمة نص واحد عبر MyMemory (بدون مفتاح) — احتياطي لما المزوّد يفشل."""
         from urllib.parse import quote
+        from urllib.request import Request, urlopen
 
         url = f"{MYMEMORY_URL}?q={quote(text[:480])}&langpair=en%7Car"
         request = Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
