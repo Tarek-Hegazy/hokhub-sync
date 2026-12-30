@@ -2765,8 +2765,16 @@ class Sync:
             if final_sd is None:
                 final_sd = row.get("short_description")
             sd_text = final_sd.get("ar") if isinstance(final_sd, dict) else final_sd
+            # ar_stale = العربي قديم والمراجعة مطلوبة (الترجمة كانت يدوية والإنجليزي اتغير).
+            stale_arabic = bool(isinstance(final_name, dict) and final_name.get("ar_stale")) or any(
+                isinstance(entry.get(field), dict) and entry[field].get("ar_stale")
+                for entry in (final_passives or [])
+                if isinstance(entry, dict)
+                for field in ("name", "description")
+            )
             changes["needs_translation"] = bool(
-                not (final_name.get("ar") if isinstance(final_name, dict) else "")
+                stale_arabic
+                or not (final_name.get("ar") if isinstance(final_name, dict) else "")
                 or passives_missing_arabic(final_passives)
                 or (isinstance(sd_text, str) and sd_text.strip() and not re.search(r"[\u0600-\u06FF]", sd_text))
             )
