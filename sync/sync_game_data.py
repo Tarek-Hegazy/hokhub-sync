@@ -2506,6 +2506,8 @@ class Sync:
         hub_attributes = {
             norm_name(row["name_en"]): parse_attributes(row["description"]) for row in hub_rows
         }
+        hub_by_name = {norm_name(row["name_en"]): row for row in hub_rows}
+        filled_from_hub: List[Dict[str, Any]] = []
         extras = self.hubgame_extras(source_rows, db_rows, hub_rows)
         if extras:
             source_rows = source_rows + extras
@@ -2593,6 +2595,20 @@ class Sync:
             parsed_passives, passives_only_in_db = merge_passives(
                 row.get("passives"), parse_passives(source["passives"])
             )
+            # المصدر الأساسي ساكت والصف فاضي عندنا؟ hub-game بيكمّل — إضافة
+            # للحقل الفاضي بس، ومفيش استبدال لأي نص موجود.
+            if not parsed_passives and not (row.get("passives") or []):
+                hub_skill = str(
+                    (hub_by_name.get(norm_name(source["name_en"])) or {}).get("passive_text") or ""
+                ).strip()
+                if hub_skill:
+                    head_text = hub_skill.split(":")[0].strip() or hub_skill[:40]
+                    parsed_passives = [
+                        {"name": {"en": head_text}, "description": {"en": hub_skill}}
+                    ]
+                    filled_from_hub.append(
+                        {"id": row["id"], "field": "passives", "source": "hub-game", "text": hub_skill[:120]}
+                    )
             desired_description = (source["description"] or "").strip()
             category_wrong = bool(desired_category) and category_signature(
                 [desired_category]
@@ -2755,6 +2771,7 @@ class Sync:
             "priceFixed": price_fixed,
             "passivesFixed": passives_fixed,
             "passivesKeptOnlyInDb": kept_only_in_db,
+            "filledFromHubGame": filled_from_hub,
             "descriptionFixed": description_fixed,
             "categoryFixed": category_fixed,
             "descriptions": descriptions,
